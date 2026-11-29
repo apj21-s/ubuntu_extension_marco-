@@ -98,7 +98,7 @@ async def open_ports(ip, lo=30000, hi=49999):
     return sorted(found)
 
 
-FIXED_PORT = 5555   # after one Wireless-debugging connection the phone also listens here until it reboots
+FIXED_PORT = 5555   # also opened after a connection; on some phones (seen on Android 17) it closes with Wireless debugging
 
 
 def dropline_ip():
@@ -260,7 +260,7 @@ def main(argv):
     if serial:
         return cast(serial)
     if remembered():
-        notify("Phone not found", "Same network? If the phone restarted, turn on Wireless debugging once, then try again.")
+        notify("Phone not found", "Turn on Wireless debugging on the phone (its Quick Settings tile), same network, then try again.")
         return 1
     return App().run([])
 
