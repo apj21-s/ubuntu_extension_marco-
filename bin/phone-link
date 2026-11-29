@@ -98,6 +98,15 @@ def now():
 
 def log(event, **kv):
     os.makedirs(STATE, mode=0o700, exist_ok=True)
+    try:   # keep the log small: past 1 MB, keep only the newest half
+        if os.path.getsize(LOG) > 1024 * 1024:
+            with open(LOG, "rb") as f:
+                f.seek(-512 * 1024, os.SEEK_END)
+                tail = f.read().split(b"\n", 1)[-1]
+            with open(LOG, "wb") as f:
+                f.write(tail)
+    except OSError:
+        pass
     line = time.strftime("%Y-%m-%d %H:%M:%S ") + event + "".join(f" {k}={json.dumps(v)}" for k, v in kv.items())
     fd = os.open(LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a") as f:
