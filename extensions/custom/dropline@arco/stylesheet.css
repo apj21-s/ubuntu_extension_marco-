@@ -21,3 +21,8 @@
 .dl-close { padding: 4px; border-radius: 99px; color: rgba(241, 237, 234, 0.45); background-color: transparent; }
 .dl-close:hover { color: #f1edea; background-color: rgba(255, 255, 255, 0.1); }
 .dl-key { min-width: 7.5em; font-weight: 600; color: #f1edea; padding-right: 12px; }
+.quick-toggle-menu-container .quick-toggle-menu.dl-float {
+  background: rgb(31, 30, 31) !important;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.65) !important;
+  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+}

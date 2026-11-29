@@ -62,8 +62,63 @@ class CastToggle extends QuickSettings.QuickMenuToggle {
             this._sync();
             return GLib.SOURCE_CONTINUE;
         });
-        this.connect('destroy', () => GLib.source_remove(this._timer));
+        this.connect('destroy', () => {
+            GLib.source_remove(this._timer);
+            this._layer?.destroy();
+            this._layer = null;
+        });
         this._sync();
+    }
+
+    // Float the menu over the tiles like the Hotspot card, instead of pushing the panel off the screen
+    makeFloating(qsMenu) {
+        const overlay = qsMenu._overlay, grid = qsMenu._grid;
+        const card = this.menu.actor;
+        if (!overlay || !grid || card.get_parent() !== overlay)
+            return;  // unexpected GNOME layout: keep the normal inline menu
+        this._layer = new St.Widget({reactive: true, visible: false});
+        this._layer.add_constraint(new Clutter.BindConstraint({coordinate: Clutter.BindCoordinate.POSITION, source: overlay}));
+        this._layer.add_constraint(new Clutter.BindConstraint({coordinate: Clutter.BindCoordinate.WIDTH, source: overlay}));
+        this._layer.add_constraint(new Clutter.BindConstraint({coordinate: Clutter.BindCoordinate.HEIGHT, source: grid}));
+        qsMenu.actor.add_child(this._layer);
+        for (const c of card.get_constraints())
+            card.remove_constraint(c);
+        overlay.remove_child(card);
+        this._layer.add_child(card);
+        card.add_constraint(new Clutter.BindConstraint({coordinate: Clutter.BindCoordinate.WIDTH, source: this._layer}));
+        this.menu.box.add_style_class_name('dl-float');
+        this._grid = grid;
+        const closeOutside = (_a, ev) => {
+            if (ev.get_source() !== this._layer)
+                return Clutter.EVENT_PROPAGATE;
+            if (ev.type() === Clutter.EventType.TOUCH_BEGIN || ev.type() === Clutter.EventType.BUTTON_PRESS) {
+                this.menu.close(true);
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        };
+        this._layer.connect('button-press-event', closeOutside);
+        this._layer.connect('touch-event', closeOutside);
+        this.menu.connect('open-state-changed', (_m, open) => {
+            if (open) {
+                this._layer.show();
+                this._placeCard();
+            }
+        });
+        this.menu.connect('menu-closed', () => this._layer.hide());
+    }
+
+    _placeCard() {
+        if (!this._layer)
+            return;
+        // start level with the tile, slide up only as far as needed to stay on screen
+        const card = this.menu.actor;
+        const [, cardH] = this.menu.box.get_preferred_height(this._layer.width);
+        const [, gy] = this._grid.get_transformed_position();
+        const m = Main.layoutManager.findMonitorForActor(this) ?? Main.layoutManager.primaryMonitor;
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const bottom = m ? m.y + m.height - gy - 12 * scale : this._grid.height;
+        card.set_position(0, Math.round(Math.max(0, Math.min(this.y, bottom - cardH))));
     }
 
     _sync() {
@@ -108,7 +163,9 @@ class CastIndicator extends QuickSettings.SystemIndicator {
 export default class DroplineExtension extends Extension {
     enable() {
         this._cast = new CastIndicator();
-        Main.panel.statusArea.quickSettings.addExternalIndicator(this._cast);
+        const qs = Main.panel.statusArea.quickSettings;
+        qs.addExternalIndicator(this._cast);
+        this._cast.quickSettingsItems[0].makeFloating(qs.menu);
         this._stack = new St.BoxLayout({style_class: 'dl-stack', orientation: Clutter.Orientation.VERTICAL});
         Main.layoutManager.addTopChrome(this._stack);
         this._stack.connect('notify::height', () => this._place());
