@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- Dropline logo as a symbolic icon: laptop with a send arrow on its screen, base, phone in front -->
+  <g fill="#2e3436">
+    <path d="M2.5 2.5h7.25a1.25 1.25 0 0 1 1.25 1.25v.75H9.75V3.75H2.75v5.5h6.75v1.25H2.5A1.25 1.25 0 0 1 1.25 9.25V3.75A1.25 1.25 0 0 1 2.5 2.5z"/>
+    <path d="M3.6 6.1h3.5L6.05 5.05l.75-.75L9.1 6.6 6.8 8.9l-.75-.75L7.1 7.1H3.6z"/>
+    <rect x="0" y="11.25" width="10" height="1.4" rx=".7"/>
+    <path d="M12.1 5.5h2.4A1.5 1.5 0 0 1 16 7v6a1.5 1.5 0 0 1-1.5 1.5h-2.4a1.5 1.5 0 0 1-1.5-1.5V7a1.5 1.5 0 0 1 1.5-1.5zm.15 1.25a.4.4 0 0 0-.4.4v5.7a.4.4 0 0 0 .4.4h2.1a.4.4 0 0 0 .4-.4v-5.7a.4.4 0 0 0-.4-.4z"/>
+  </g>
+</svg>
