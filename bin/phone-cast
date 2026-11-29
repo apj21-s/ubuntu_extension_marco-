@@ -119,7 +119,7 @@ def notify(title, body):
 
 
 def cast(serial):
-    """The mirror window, with sound. Super+O turns the phone's own screen off while casting continues
+    """The mirror window, with sound. Alt+O turns the phone's own screen off while casting continues
     (the power button would lock the phone, and Android stops capture when locked). While casting, the
     phone's screen timeout is raised so it doesn't lock itself; your setting comes back when you close."""
     name = adb("-s", serial, "shell", "getprop", "ro.product.model")[1] or "Phone"
@@ -128,9 +128,9 @@ def cast(serial):
     if old:
         adb("-s", serial, "shell", "settings", "put", "system", "screen_off_timeout", str(4 * 3600 * 1000))
     try:
-        subprocess.run([SCRCPY, "-s", serial, f"--window-title={name}  (Super+O: phone screen off, keeps casting)",
+        subprocess.run([SCRCPY, "-s", serial, f"--window-title={name}  (Alt+O: phone screen off, keeps casting)",
                         "--stay-awake", "--video-bit-rate=12M", "--max-fps=60", "--keyboard=uhid", "--audio-buffer=60",
-                        "--shortcut-mod=lsuper"], check=False)
+                        "--shortcut-mod=lalt"], check=False)
     finally:
         if old:
             adb("-s", serial, "shell", "settings", "put", "system", "screen_off_timeout", old)

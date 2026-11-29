@@ -4,10 +4,13 @@
 // replaces the old one, and the service takes a card back once it is answered elsewhere.
 // Close a card with its x button, a swipe to the right, or a middle click.
 import Clutter from 'gi://Clutter';
+import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const BUS = 'io.arco.PhoneLink';
@@ -18,8 +21,94 @@ const CARD_W = 360;
 const MAX_CARDS = 3;
 const SWIPE_CLOSE = 90;                // px dragged to the right that closes a card
 
+// ---------- Quick Settings: Cast phone (scrcpy via ~/.local/bin/phone-cast) ----------
+const CAST = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'phone-cast']);
+const SHORTCUTS = [
+    ['Alt+O', 'Screen off, keep casting'], ['Alt+Shift+O', 'Screen on'],
+    ['Alt+H', 'Home'], ['Alt+B', 'Back'], ['Alt+S', 'Recent apps'],
+    ['Alt+↑ / ↓', 'Volume'], ['Alt+V', 'Paste the laptop clipboard'], ['Alt+N', 'Notifications'],
+    ['Alt+R', 'Rotate'], ['Alt+F', 'Fullscreen'],
+];
+
+function casting() {
+    try {
+        const p = Gio.Subprocess.new(['pgrep', '-f', 'scrcpy -s '], Gio.SubprocessFlags.STDOUT_SILENCE);
+        p.wait(null);
+        return p.get_successful();
+    } catch (e) {
+        return false;
+    }
+}
+
+const CastToggle = GObject.registerClass(
+class CastToggle extends QuickSettings.QuickMenuToggle {
+    _init() {
+        super._init({title: 'Cast phone', iconName: 'phone-symbolic', toggleMode: false});
+        this.menu.setHeader('phone-symbolic', 'Cast phone screen', 'Wireless debugging on, same network');
+        for (const [keys, what] of SHORTCUTS) {
+            const item = new PopupMenu.PopupMenuItem('', {reactive: false, can_focus: false});
+            const row = new St.BoxLayout({x_expand: true});
+            row.add_child(new St.Label({text: keys, style_class: 'dl-key', y_align: Clutter.ActorAlign.CENTER}));
+            row.add_child(new St.Label({text: what, x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
+            item.label.hide();
+            item.add_child(row);
+            this.menu.addMenuItem(item);
+        }
+        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this.menu.addAction('Pair a phone', () => this._run(['pair']));
+        this.connect('clicked', () => this._toggle());
+        this.menu.connect('open-state-changed', (_m, open) => open && this._sync());
+        this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 3, () => {
+            this._sync();
+            return GLib.SOURCE_CONTINUE;
+        });
+        this.connect('destroy', () => GLib.source_remove(this._timer));
+        this._sync();
+    }
+
+    _sync() {
+        const on = casting();
+        this.checked = on;
+        this.subtitle = on ? 'Casting' : null;
+    }
+
+    _run(args) {
+        try {
+            Gio.Subprocess.new([CAST, ...args], Gio.SubprocessFlags.NONE);
+        } catch (e) {
+            Main.notifyError('Cast phone', e.message);
+        }
+    }
+
+    _toggle() {
+        if (casting()) {
+            try {
+                Gio.Subprocess.new(['pkill', '-f', 'scrcpy -s '], Gio.SubprocessFlags.NONE);
+            } catch (e) {}
+        } else {
+            Main.panel.closeQuickSettings?.();
+            this._run([]);
+            this.subtitle = 'Connecting…';
+        }
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+            this._sync();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+});
+
+const CastIndicator = GObject.registerClass(
+class CastIndicator extends QuickSettings.SystemIndicator {
+    _init() {
+        super._init();
+        this.quickSettingsItems.push(new CastToggle());
+    }
+});
+
 export default class DroplineExtension extends Extension {
     enable() {
+        this._cast = new CastIndicator();
+        Main.panel.statusArea.quickSettings.addExternalIndicator(this._cast);
         this._stack = new St.BoxLayout({style_class: 'dl-stack', orientation: Clutter.Orientation.VERTICAL});
         Main.layoutManager.addTopChrome(this._stack);
         this._stack.connect('notify::height', () => this._place());
@@ -46,6 +135,9 @@ export default class DroplineExtension extends Extension {
     }
 
     disable() {
+        this._cast.quickSettingsItems.forEach(i => i.destroy());
+        this._cast.destroy();
+        this._cast = null;
         this._sigIds.forEach(id => Gio.DBus.session.signal_unsubscribe(id));
         Gio.bus_unown_name(this._ownId);
         Main.layoutManager.disconnect(this._monId);
