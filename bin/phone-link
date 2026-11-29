@@ -395,7 +395,7 @@ class Hub:
         with self.lock:
             return {"laptop": laptop_name(), "devices": [
                 {"id": dev, "name": d["name"], "connected": bool(self.streams.get(dev)), "battery": d.get("battery"),
-                 "charging": d.get("charging"), "seen": d.get("seen"), "paired": d.get("paired")}
+                 "charging": d.get("charging"), "seen": d.get("seen"), "paired": d.get("paired"), "ip": d.get("ip")}
                 for dev, d in sorted(self.devices.items(), key=lambda kv: -kv[1].get("seen", 0))],
                 "outbox": len(self.outbox)}
 
@@ -1266,6 +1266,7 @@ class Handler(BaseHTTPRequestHandler):
         self.headers_common("text/event-stream", None, {"Connection": "close", "X-Accel-Buffering": "no"})
         self.end_headers()
         self.close_connection = True
+        hub.touch(dev, ip=self.ip)   # where the phone is right now (Phone Cast uses it)
         q = hub.attach(dev)
         try:
             local = self.connection.getsockname()[0].removeprefix("::ffff:")

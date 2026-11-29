@@ -98,19 +98,53 @@ async def open_ports(ip, lo=30000, hi=49999):
     return sorted(found)
 
 
+FIXED_PORT = 5555   # after one Wireless-debugging connection the phone also listens here until it reboots
+
+
+def dropline_ip():
+    """Where Dropline last saw the phone (it follows the phone across networks)."""
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        res = bus.call_sync("io.arco.PhoneLink", "/io/arco/PhoneLink", "io.arco.PhoneLink", "Status", None,
+                            GLib.VariantType("(s)"), Gio.DBusCallFlags.NONE, 3000, None)
+        devs = json.loads(res.unpack()[0]).get("devices", [])
+        live = [d for d in devs if d.get("connected") and d.get("ip")] or [d for d in devs if d.get("ip")]
+        return live[0]["ip"] if live else None
+    except (GLib.Error, ValueError, KeyError):
+        return None
+
+
+def arm_fixed_port(serial):
+    """Make the phone listen on the fixed port too, so later casts don't need Wireless debugging
+    (works until the phone restarts). Returns the new serial."""
+    if serial.endswith(f":{FIXED_PORT}"):
+        return serial
+    ip = serial.split(":")[0]
+    adb("-s", serial, "tcpip", str(FIXED_PORT), timeout=10)
+    time.sleep(2.5)
+    return f"{ip}:{FIXED_PORT}" if try_connect(f"{ip}:{FIXED_PORT}") else (connected() or [serial])[0]
+
+
 def connect():
-    """Already connected, or find the paired phone and connect. Returns serial or None."""
-    have = connected()
+    """Already connected, or find the paired phone and connect. Returns serial or None.
+    Order: the fixed port (no Wireless debugging needed), announcements, then a port search."""
+    have = [d for d in connected() if ":" in d]
     if have:
-        return have[0]
+        return arm_fixed_port(have[0])
+    ips = [ip for ip in dict.fromkeys([dropline_ip(), remembered()]) if ip]
+    for ip in ips:
+        if try_connect(f"{ip}:{FIXED_PORT}"):
+            remember(ip)
+            return f"{ip}:{FIXED_PORT}"
     for _name, addr in services("connect"):   # works on networks that pass announcements
         if try_connect(addr):
-            return connected()[0]
-    ip = remembered()
-    if ip:
+            remember(addr.split(":")[0])
+            return arm_fixed_port(addr)
+    for ip in ips:
         for port in asyncio.run(open_ports(ip)):
             if try_connect(f"{ip}:{port}"):
-                return connected()[0]
+                remember(ip)
+                return arm_fixed_port(f"{ip}:{port}")
     return None
 
 
@@ -226,7 +260,7 @@ def main(argv):
     if serial:
         return cast(serial)
     if remembered():
-        notify("Phone not found", "Turn on Wireless debugging on the phone (Quick Settings tile), then try again.")
+        notify("Phone not found", "Same network? If the phone restarted, turn on Wireless debugging once, then try again.")
         return 1
     return App().run([])
 
