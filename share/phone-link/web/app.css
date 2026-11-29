@@ -89,6 +89,9 @@ h2 { margin: 0; font-size: 13px; font-weight: 500; color: var(--text-3); }
 .empty { margin: 32px 0; font-size: 14px; color: var(--text-3); }
 .empty[hidden] { display: none; }
 
+.item.tap { cursor: pointer; border-radius: 10px; }
+.item.tap:active { background: var(--surface); }
+
 /* ---------- settings list ---------- */
 .settings { margin-top: 32px; border-radius: 16px; background: var(--surface); }
 .set { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 10px 16px; }

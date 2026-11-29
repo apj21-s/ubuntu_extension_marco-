@@ -1016,6 +1016,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_scan(method, dev, api[1])
             if api[:1] == ["speed"]:  # speed test: nothing is saved anywhere
                 return self.api_speed(method, dev, api[1:], query)
+            if method == "POST" and api == ["reveal"]:   # tapped in Recent on the phone: show it on the laptop
+                name = clean_name(self.json_body().get("name"))
+                for folder in (INBOX, SCANS):
+                    path = os.path.join(folder, name)
+                    if os.path.isfile(path):
+                        hub.on_event("reveal", {"path": path, "id": dev})
+                        return self.reply(204)
+                return self.reply(404, {"error": "moved or deleted"})
             if method == "GET" and api == ["push", "key"]:
                 return self.reply(200, {"key": b64u(raw_public(vapid_key()))})
             if method == "POST" and api == ["push", "sub"]:
@@ -1648,6 +1656,9 @@ class Desktop:
             self.outside(["xdg-open", data["url"]])
         if kind == "scan":
             self._open(data["path"], False)
+        if kind == "reveal":
+            self._open(data["path"], True)   # Files opens with it selected
+            return False
         if kind == "make-pdf":
             self._scan_action("pdf", "")
             return False
