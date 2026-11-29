@@ -1,0 +1,10 @@
+[Unit]
+Description=Dropline: check the certificate twice a day (renews only when under 30 days left)
+
+[Timer]
+OnCalendar=*-*-* 03,15:17
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

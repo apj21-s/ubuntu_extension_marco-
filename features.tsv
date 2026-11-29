@@ -55,6 +55,10 @@ arco	script	bin/phone-float	phone-float
 arco	launcher	applications/phone-link.desktop	phone-link
 arco	script	bin/phone-link	phone-link
 arco	service	systemd/user/phone-link.service	phone-link
+arco	service	systemd/user/phone-link-cert.service	phone-link-cert
+arco	service	systemd/user/phone-link-cert.timer	phone-link-cert
+arco	service	systemd/user/phone-link-dns.service	phone-link-dns
+arco	service	systemd/user/phone-link-dns.timer	phone-link-dns
 arco	script	bin/phone-link-pair	phone-link-pair
 arco	service	systemd/user/phone-link.socket	phone-link.socket
 arco	extension	extensions/custom/popout@arco	popout
@@ -84,6 +88,7 @@ arco	service	systemd/user/session-keeper-save.timer	session-keeper
 arco	script	bin/stay-awake	stay-awake
 arco	service	systemd/user/stay-awake-restore.service	stay-awake
 arco	system-step	Dropline + Phone Drop: let phones on your hotspot / Wi-Fi reach them (TCP 47800, 47802)	system
+arco	system-step	Dropline: the hotspot answers Dropline's public name itself (works without internet)	system
 arco	system-step	File index for the Super+F file finder (plocate)	system
 arco	system-step	Hotspot guard (asks before new devices use your hotspot) + Stay Awake link	system
 arco	system-step	Intel SOF sound fix	system

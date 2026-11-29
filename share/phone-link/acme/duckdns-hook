@@ -1,0 +1,14 @@
+#!/bin/sh
+# certbot DNS-01 hook for DuckDNS: "auth" puts Let's Encrypt's proof in the TXT record, "cleanup" clears it.
+# The token stays in ~/.config/phone-drop/duckdns.token (owner-only) and is never printed.
+set -eu
+TOKEN=$(cat "$HOME/.config/phone-drop/duckdns.token")
+SUB=${CERTBOT_DOMAIN%.duckdns.org}
+case "$1" in
+  auth)
+    r=$(curl -fsS "https://www.duckdns.org/update?domains=$SUB&token=$TOKEN&txt=$CERTBOT_VALIDATION&verbose=true")
+    case "$r" in OK*) ;; *) echo "DuckDNS refused the TXT update" >&2; exit 1 ;; esac
+    sleep 45 ;;   # let the record reach DuckDNS's name servers
+  cleanup)
+    curl -fsS "https://www.duckdns.org/update?domains=$SUB&token=$TOKEN&txt=removed&clear=true" >/dev/null ;;
+esac

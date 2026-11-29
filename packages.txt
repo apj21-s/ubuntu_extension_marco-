@@ -15,6 +15,7 @@ wget
 # used by the scripts in bin/
 tesseract-ocr
 python3-opencv
+certbot
 gnome-screenshot
 wl-clipboard
 zenity

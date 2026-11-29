@@ -2,6 +2,7 @@
 """Phone Link - your paired phone and this laptop, always one tap apart.
 
   phone-link init            make this laptop's own certificate authority + server certificate (once)
+  phone-link dns             point the DuckDNS name at this laptop's current address (a timer runs this)
   phone-link serve           the background service (systemd starts it; you never need to)
   phone-link pair            show a one-time QR code to pair a new phone
   phone-link send FILE...    send files to the connected phone (queued if none is connected)
@@ -40,7 +41,25 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HOME = os.path.expanduser("~")
 PORT = 47800
 HOTSPOT_IP = "10.42.0.1"  # NetworkManager's standard hotspot address, the same on every laptop (leak-check: ok)
-NAME_HOST = socket.gethostname().lower() + ".local"   # the one address phones use on every network (mDNS)
+LOCAL_NAME = socket.gethostname().lower() + ".local"  # mDNS name (works with this laptop's own certificate)
+ACME_LIVE = os.path.join(os.path.expanduser("~"), ".local", "share", "phone-link", "acme", "config", "live")
+
+
+def public_cert():
+    """(name, fullchain, key) of a publicly trusted certificate (Let's Encrypt via DuckDNS), if there is one.
+    With it the phone needs no certificate installed, so banking apps that refuse user certificates are happy."""
+    try:
+        for name in sorted(os.listdir(ACME_LIVE)):
+            d = os.path.join(ACME_LIVE, name)
+            if os.path.isfile(os.path.join(d, "fullchain.pem")):
+                return name, os.path.join(d, "fullchain.pem"), os.path.join(d, "privkey.pem")
+    except OSError:
+        pass
+    return None
+
+
+PUBLIC = public_cert()
+NAME_HOST = PUBLIC[0] if PUBLIC else LOCAL_NAME   # the address phones use
 CONF = os.path.join(HOME, ".config", "phone-drop")
 STATE = os.path.join(HOME, ".local", "state", "phone-drop")
 SHARE = os.path.join(HOME, ".local", "share", "phone-link")
@@ -859,7 +878,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def host_ok(self):
         host = (self.headers.get("Host") or "").lower()
-        return host in (f"{HOTSPOT_IP}:{PORT}", f"{NAME_HOST}:{PORT}")
+        return host in (f"{HOTSPOT_IP}:{PORT}", f"{LOCAL_NAME}:{PORT}", f"{NAME_HOST}:{PORT}")
 
     def origin_ok(self):
         """State-changing requests must come from our own pages."""
@@ -911,9 +930,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         path, query = url.path, urllib.parse.parse_qs(url.query)
         parts = [p for p in path.split("/") if p]
-        pairing = parts[:1] == ["p"] or parts[:2] == ["api", "pair"] or path in ("/ca.crt", "/setup.js")
-        if pairing and not hub.hotspot_here(self.connection.getsockname()[0]):
-            return self.reply(403, "Pair new phones on the laptop's hotspot.", "text/plain; charset=utf-8")
+        # pairing works on any network that isn't blocked: it needs the one-time code (2 minutes) and
+        # someone clicking Allow on this laptop, so being on the same network alone gets nobody in
 
         # plain HTTP: only the certificate and the pairing start page
         if not self.tls:
@@ -1450,6 +1468,16 @@ class Server(ThreadingHTTPServer):
         self.ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         self.ctx.load_cert_chain(os.path.join(TLS, "server.crt"), os.path.join(TLS, "server.key"))
         self.ctx.set_alpn_protocols(["http/1.1"])
+        if PUBLIC:   # the public name gets the Let's Encrypt certificate; IPs and .local keep this laptop's own
+            pub = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            pub.minimum_version = ssl.TLSVersion.TLSv1_2
+            pub.load_cert_chain(PUBLIC[1], PUBLIC[2])
+            pub.set_alpn_protocols(["http/1.1"])
+
+            def pick(sock, server_name, _ctx):
+                if server_name and server_name.lower() == PUBLIC[0]:
+                    sock.context = pub
+            self.ctx.sni_callback = pick
 
     def finish_request(self, request, client_address):
         # runs in the connection's own thread: the TLS handshake never blocks other phones
@@ -1552,7 +1580,8 @@ class Desktop:
             with hub.lock:
                 hub.pairs[code] = {"expires": now() + PAIR_TTL_S, "state": "new"}
             log("pair-start")
-            return invocation.return_value(GLib.Variant("(s)", (f"http://{NAME_HOST}:{PORT}/p/{code}",)))
+            scheme = "https" if PUBLIC else "http"
+            return invocation.return_value(GLib.Variant("(s)", (f"{scheme}://{NAME_HOST}:{PORT}/p/{code}",)))
         if method == "Answer":
             code, allow = args
             self._answer(code, allow)
@@ -1936,12 +1965,55 @@ subjectAltName=IP:{HOTSPOT_IP},DNS:{host}.local,DNS:{host.lower()}.local\nauthor
     print("made a new certificate authority and server certificate in", TLS)
 
 
+def update_dns(force=False):
+    """Keep the public name pointing at this laptop: the hotspot address while the hotspot is on,
+    otherwise the address on the current Wi-Fi (or cable), skipping networks you blocked.
+    Talks to DuckDNS only when the address changed."""
+    import subprocess
+    import urllib.request
+    if not PUBLIC or not PUBLIC[0].endswith(".duckdns.org"):
+        return
+    token_file = os.path.join(CONF, "duckdns.token")
+    try:
+        with open(token_file) as f:
+            token = f.read().strip()
+    except OSError:
+        return
+    blocked = set(load_json(SETTINGS, {}).get("blocked", []))
+    hub_nets = Hub.networks(type("N", (), {"_nets": {}, "_nets_at": 0.0, "settings": {"blocked": list(blocked)}})(), fresh=True)
+    rank = lambda kv: (0 if kv[1]["hotspot"] else 1 if kv[1]["type"] == "802-11-wireless" else 2)  # noqa: E731
+    cands = [kv for kv in sorted(hub_nets.items(), key=rank) if kv[1]["allowed"] and ":" not in kv[0]]
+    if not cands:
+        return
+    ip = cands[0][0]
+    state = os.path.join(STATE, "dns-ip")
+    try:
+        with open(state) as f:
+            if f.read().strip() == ip and not force:
+                return
+    except OSError:
+        pass
+    sub = PUBLIC[0][: -len(".duckdns.org")]
+    try:
+        with urllib.request.urlopen(f"https://www.duckdns.org/update?domains={sub}&token={token}&ip={ip}", timeout=10) as r:
+            ok = r.read().decode().strip() == "OK"
+    except OSError:
+        ok = False
+    if ok:
+        os.makedirs(STATE, mode=0o700, exist_ok=True)
+        with open(state, "w") as f:
+            f.write(ip)
+    log("dns", name=PUBLIC[0], ip=ip, via=cands[0][1]["name"], ok=ok)
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "status"
     if cmd == "serve":
         return serve()
     if cmd == "init":
         return init_tls(force="--force" in argv)
+    if cmd == "dns":
+        return update_dns(force="--force" in argv)
     if cmd == "send":
         print(bus_call("Send", ([os.path.abspath(p) for p in argv[2:]], "", ""), "(asss)")[0])
         return

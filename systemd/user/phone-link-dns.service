@@ -1,0 +1,6 @@
+[Unit]
+Description=Dropline: point the public name at this laptop's current address
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/phone-link dns
