@@ -16,7 +16,7 @@ blocks) is always installed. Settings for extensions you skip stay harmlessly un
 
 | Owner | Features |
 |---|---|
-| arco | 46 features, 18 third-party extensions, 10 system steps |
+| arco | 47 features, 18 third-party extensions, 10 system steps |
 | sagar | 16 features, 1 third-party extensions, 6 system steps |
 
 ## arco
@@ -43,6 +43,7 @@ blocks) is always installed. Settings for extensions you skip stay harmlessly un
 | **notify** | Android-style notification: pops up, hides by itself after a few seconds, | `bin/notify` |
 | **ocr-copy** | Drag over any area of the screen; the text in it is copied to the clipboard | `bin/ocr-copy` |
 | **organize-downloads** | Sort files in ~/Downloads into folders. Usage: organize-downloads [--dry-run] | `bin/organize-downloads`<br>`systemd/user/organize-downloads.path`<br>`systemd/user/organize-downloads.service`<br>`systemd/user/organize-downloads.timer` |
+| **phone-cast** | Phone Cast - your phone's screen in a laptop window (scrcpy over Wi-Fi), with its sound, and the | `bin/phone-cast`<br>`applications/phone-cast.desktop` |
 | **phone-drop** | Phone Drop - send files to your phone, or get files from it, by scanning a QR code | `bin/phone-drop`<br>`config/nautilus-scripts/Send to phone` |
 | **phone-drop-toggle** | Phone Drop quick settings tile: phone-drop-toggle on / off / status | `bin/phone-drop-toggle` |
 | **phone-float** | While you drag a file or text from any app, a phone floats in at the right edge; drop on it to send it to your phone with Phone Drop. Runs ~/.local/bin/phone-float. | `extensions/custom/phone-float@arco`<br>`bin/phone-float` |

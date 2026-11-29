@@ -1,0 +1,235 @@
+#!/usr/bin/python3 -I
+"""Phone Cast - your phone's screen in a laptop window (scrcpy over Wi-Fi), with its sound, and the
+laptop's mouse and keyboard controlling the phone.
+
+  phone-cast           connect to the paired phone and mirror it (pairs first if needed)
+  phone-cast pair      pair a phone (one time) with the 6-digit Wi-Fi pairing code
+
+Uses Android's built-in Wireless debugging (Developer options), so nothing is installed on the phone.
+Phone and laptop must be on the same network.
+"""
+import asyncio
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+ADB = shutil.which("adb") or "adb"
+MEMORY = os.path.expanduser("~/.config/phone-cast.json")   # the paired phone's address (no secrets)
+SCRCPY = shutil.which("scrcpy") or "scrcpy"
+
+
+def adb(*args, timeout=8):
+    try:
+        r = subprocess.run([ADB, *args], capture_output=True, text=True, timeout=timeout)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def services(kind):
+    """[(name, 'ip:port')] advertised on the network: kind 'connect' (paired phones) or 'pairing'."""
+    _rc, out = adb("mdns", "services")
+    found = []
+    for line in out.splitlines():
+        m = re.match(r"(\S+)\s+_adb-tls-%s\._tcp\.?\s+(\S+:\d+)" % kind, line)
+        if m:
+            found.append((m.group(1), m.group(2)))
+    return found
+
+
+def connected():
+    _rc, out = adb("devices")
+    return [ln.split()[0] for ln in out.splitlines()[1:] if ln.strip().endswith("device")]
+
+
+def remembered():
+    try:
+        with open(MEMORY) as f:
+            return json.load(f).get("ip")
+    except (OSError, ValueError):
+        return None
+
+
+def remember(ip):
+    with open(MEMORY, "w") as f:
+        json.dump({"ip": ip}, f)
+
+
+def try_connect(addr):
+    rc, out = adb("connect", addr, timeout=6)
+    if rc == 0 and "connected to" in out:
+        time.sleep(0.4)
+        return addr in connected() or bool(connected())
+    adb("disconnect", addr)
+    return False
+
+
+async def open_ports(ip, lo=30000, hi=49999):
+    """Ports open on the phone. Wireless debugging listens on a random high port that changes each
+    time it is switched on, and hotspots often drop the phone's announcements, so look for it."""
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    want = min(hard, 8192)
+    if soft < want:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+    sem = asyncio.Semaphore(max(200, min(3000, want - 200)))
+    found = []
+
+    async def probe(port):
+        async with sem:
+            try:
+                _r, w = await asyncio.wait_for(asyncio.open_connection(ip, port), 0.3)
+                found.append(port)
+                w.close()
+            except (OSError, asyncio.TimeoutError):
+                pass
+    await asyncio.gather(*(probe(p) for p in range(lo, hi + 1)))
+    return sorted(found)
+
+
+def connect():
+    """Already connected, or find the paired phone and connect. Returns serial or None."""
+    have = connected()
+    if have:
+        return have[0]
+    for _name, addr in services("connect"):   # works on networks that pass announcements
+        if try_connect(addr):
+            return connected()[0]
+    ip = remembered()
+    if ip:
+        for port in asyncio.run(open_ports(ip)):
+            if try_connect(f"{ip}:{port}"):
+                return connected()[0]
+    return None
+
+
+def notify(title, body):
+    subprocess.run([os.path.expanduser("~/.local/bin/notify"), "-i", "phone-symbolic", title, body], check=False)
+
+
+def cast(serial):
+    """The mirror window, with sound. Super+O turns the phone's own screen off while casting continues
+    (the power button would lock the phone, and Android stops capture when locked). While casting, the
+    phone's screen timeout is raised so it doesn't lock itself; your setting comes back when you close."""
+    name = adb("-s", serial, "shell", "getprop", "ro.product.model")[1] or "Phone"
+    _rc, old = adb("-s", serial, "shell", "settings", "get", "system", "screen_off_timeout")
+    old = old.strip() if old.strip().isdigit() else None
+    if old:
+        adb("-s", serial, "shell", "settings", "put", "system", "screen_off_timeout", str(4 * 3600 * 1000))
+    try:
+        subprocess.run([SCRCPY, "-s", serial, f"--window-title={name}  (Super+O: phone screen off, keeps casting)",
+                        "--stay-awake", "--video-bit-rate=12M", "--max-fps=60", "--keyboard=uhid", "--audio-buffer=60",
+                        "--shortcut-mod=lsuper"], check=False)
+    finally:
+        if old:
+            adb("-s", serial, "shell", "settings", "put", "system", "screen_off_timeout", old)
+    return 0
+
+
+CSS = b"""
+window.pc { background: #121212; color: #f0ece8; }
+window.pc headerbar { background: transparent; box-shadow: none; border: none; min-height: 34px; }
+.pc .title { font-size: 20px; font-weight: 600; }
+.pc .body { font-size: 13.5px; color: rgba(240,236,232,.64); }
+.pc .qr { background: #f0ece8; padding: 12px; border-radius: 12px; }
+.pc .status { font-size: 13px; color: rgba(240,236,232,.46); }
+"""
+
+
+class PairWindow(Gtk.ApplicationWindow):
+    """One-time pairing with the phone's 6-digit Wi-Fi pairing code, then casts."""
+
+    def __init__(self, app):
+        super().__init__(application=app, title="Cast phone screen", resizable=False)
+        self.add_css_class("pc")
+        bar = Gtk.HeaderBar(show_title_buttons=True, decoration_layout=":minimize,close")
+        bar.set_title_widget(Gtk.Box())
+        self.set_titlebar(bar)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=28, margin_end=28, margin_bottom=24)
+        self.set_child(box)
+        t = Gtk.Label(label="Pair your phone (one time)", xalign=0)
+        t.add_css_class("title")
+        box.append(t)
+        steps = Gtk.Label(xalign=0, wrap=True, max_width_chars=42, label=(
+            "On the phone: Settings › System › Developer options › Wireless debugging › "
+            "Pair device with pairing code. Type what it shows:"))
+        steps.add_css_class("body")
+        box.append(steps)
+        self.addr = Gtk.Entry(placeholder_text="IP address & port, as the phone shows it")
+        self.code = Gtk.Entry(placeholder_text="Wi-Fi pairing code (6 digits)", input_purpose=Gtk.InputPurpose.DIGITS, max_length=6)
+        box.append(self.addr)
+        box.append(self.code)
+        self.btn = Gtk.Button(label="Pair and cast")
+        self.btn.add_css_class("suggested-action")
+        self.btn.connect("clicked", lambda *_: self.pair())
+        self.code.connect("activate", lambda *_: self.pair())
+        box.append(self.btn)
+        self.status = Gtk.Label(label="", xalign=0, wrap=True, max_width_chars=42)
+        self.status.add_css_class("status")
+        box.append(self.status)
+
+    def say(self, text):
+        self.status.set_text(text)
+        while GLib.MainContext.default().iteration(False):
+            pass
+
+    def pair(self):
+        addr, code = self.addr.get_text().strip().replace(" ", ""), self.code.get_text().strip()
+        if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+:\d+", addr) or not re.fullmatch(r"\d{6}", code):
+            return self.say("Type the IP address & port exactly as the phone shows, and the 6-digit code.")
+        self.btn.set_sensitive(False)
+        self.say("Pairing…")
+        rc, out = adb("pair", addr, code, timeout=20)
+        if rc != 0 or "Successfully" not in out:
+            self.btn.set_sensitive(True)
+            return self.say("Pairing didn't work (the code changes when you reopen that screen). " + out[-120:])
+        remember(addr.split(":")[0])
+        self.say("Paired. Finding the phone…")
+        serial = connect()
+        if not serial:
+            self.btn.set_sensitive(True)
+            return self.say("Paired, but couldn't connect. Keep Wireless debugging on and open Cast phone screen again.")
+        self.get_application().quit()
+        cast(serial)
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="io.arco.PhoneCast", flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def do_activate(self):
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        PairWindow(self).present()
+
+
+def main(argv):
+    adb("start-server", timeout=15)
+    if len(argv) > 1 and argv[1] == "pair":
+        return App().run([])
+    if len(argv) > 1 and argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    serial = connect()
+    if serial:
+        return cast(serial)
+    if remembered():
+        notify("Phone not found", "Turn on Wireless debugging on the phone (Quick Settings tile), then try again.")
+        return 1
+    return App().run([])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
