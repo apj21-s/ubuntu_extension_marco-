@@ -47,6 +47,8 @@ arco	script	bin/organize-downloads	organize-downloads
 arco	service	systemd/user/organize-downloads.path	organize-downloads
 arco	service	systemd/user/organize-downloads.service	organize-downloads
 arco	service	systemd/user/organize-downloads.timer	organize-downloads
+arco	launcher	applications/phone-cast.desktop	phone-cast
+arco	script	bin/phone-cast	phone-cast
 arco	files-menu	config/nautilus-scripts/Send to phone	phone-drop
 arco	script	bin/phone-drop	phone-drop
 arco	script	bin/phone-drop-toggle	phone-drop-toggle

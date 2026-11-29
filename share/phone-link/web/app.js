@@ -93,7 +93,7 @@ const started = new Set();   // in memory only: after a reload, anything still q
 const rowsIn = new Map();
 function inbound(items) {
   const ids = new Set(items.map(i => i.id));
-  for (const [id, r] of rowsIn) if (!ids.has(id) && !r.done) { r.done = true; r.bar(null); if (!r.text) r.sub(r.size + ' · Saved to Downloads'); if (waiting.delete(id)) showSaveBar(); }
+  for (const [id, r] of rowsIn) if (!ids.has(id) && !r.done) { r.done = true; r.bar(null); if (!r.text) { r.sub(r.size + ' · Saved to Downloads'); findable(r, 'down', r.fname); } if (waiting.delete(id)) showSaveBar(); }
   for (const it of items) {
     if (rowsIn.has(it.id)) continue;
     if (it.kind === 'text') {
@@ -109,7 +109,7 @@ function inbound(items) {
       continue;
     }
     const r = row({ dir: 'down', name: it.name, sub: size(it.size) + ' · Downloading' });
-    r.size = size(it.size);
+    r.size = size(it.size); r.fname = it.name;
     rowsIn.set(it.id, r);
     if (!started.has(it.id)) {
       started.add(it.id);
@@ -133,7 +133,7 @@ function showSaveBar() {
   if (n) $('saveAllText').textContent = `${n === 1 ? 'A file' : n + ' files'} from ${$('laptop').textContent}`;
 }
 $('saveAllBtn').onclick = () => retryWaiting();
-const APP_VERSION = 'q7';
+const APP_VERSION = 'q8';
 async function diag(stage, extra) {   // what the app sees, logged on the laptop (for fixing delivery problems)
   fetch('/api/diag', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.assign({
     v: APP_VERSION, stage, tapped: tapped(), visible: !document.hidden,
@@ -147,6 +147,25 @@ async function receive(it, r) {
   // the laptop drops the item from the queue once the last byte went out; if that never happens,
   // Chrome blocked or lost it: ask for a tap instead of showing "Downloading" forever
   setTimeout(() => { if (!r.done && rowsIn.get(it.id) === r && !waiting.has(it.id)) needTap(it, r, 'Didn\'t save · tap Save all'); }, 20000 + it.size / 2e6 * 1000);
+}
+// ---------- tap a finished item in Recent to find it ----------
+// sent from the phone -> the laptop's Files opens with it selected; received -> the phone's Downloads screen
+const DOWNLOADS = 'intent:#Intent;action=android.intent.action.VIEW_DOWNLOADS;end';
+function findable(r, dir, name) {
+  r.li.classList.add('tap');
+  r.li.onclick = async () => {
+    if (waiting.size && [...waiting.values()].some(([, w]) => w === r)) return retryWaiting();
+    if (dir === 'down') {
+      // open it from the laptop's original (photos, video, PDF show right away); if that's gone, the Downloads screen
+      if (r.hid) {
+        const head = await fetch(`/api/view/${r.hid}`, { method: 'HEAD' }).catch(() => null);
+        if (head && head.ok) { window.open(`/api/view/${r.hid}`, '_blank'); return; }
+      }
+      location.href = DOWNLOADS; return;
+    }
+    const res = await fetch('/api/reveal', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) }).catch(() => null);
+    toast(res && res.ok ? 'Shown on the laptop' : res && res.status === 404 ? 'Moved or deleted on the laptop' : "Laptop isn't reachable");
+  };
 }
 function retryWaiting() {
   const items = [...waiting.values()]; waiting.clear(); showSaveBar();
@@ -236,7 +255,7 @@ async function run(job) {
       try { info = await f.json(); } catch (e) {}
       job.finished = true; job.r.bar(null);
       if (job.scan) { job.r.sub('Adjust the corners…'); review(job, info); }
-      else job.r.sub(size(job.file.size) + ' · Sent');
+      else { job.r.sub(size(job.file.size) + ' · Sent'); findable(job.r, 'up', info.saved || job.file.name); }
       overall();
       if (job.onDone) job.onDone();
       if (!job.scan && !jobs.some(j => !j.finished)) toast(jobs.length > 1 ? 'All sent' : 'Sent to laptop');
@@ -317,13 +336,17 @@ async function history() {
 function histRow(h, append) {
   const text = h.kind === 'text', link = h.kind === 'link', scanned = h.kind === 'scan';
   const verb = scanned ? 'Scan · Opened on laptop' : link ? 'Link · Opened on laptop' : h.dir === 'up' ? (text ? 'Copied on laptop' : 'Sent') : (text ? 'From laptop' : 'Saved to Downloads');
-  return row({ dir: h.dir, name: link ? (h.text || h.name).replace(/^https?:\/\//, '') : text ? (h.text || h.name).split('\n')[0] : h.name,
+  const r = row({ dir: h.dir, name: link ? (h.text || h.name).replace(/^https?:\/\//, '') : text ? (h.text || h.name).split('\n')[0] : h.name,
     thumb: link ? 'Link' : text ? 'Text' : '',
     sub: (h.size && !text ? size(h.size) + ' · ' : '') + verb + ' · ' + ago(h.t), append, t: h.t });
+  if (!text && !link) { r.hid = h.id; findable(r, h.dir, h.name); }
+  return r;
 }
 function historyLive(h) {
   // rows for transfers that happened on this screen are already there
   if (h.dir === 'up' && (h.kind === 'text' || h.kind === 'link' || (h.kind === 'scan' && jobs.some(j => j.scan)) || jobs.some(j => j.file.name === h.name))) return;
+  const same = h.dir === 'down' && [...rowsIn.values()].find(r => r.fname === h.name && !r.hid);
+  if (same) { same.hid = h.id; return; }   // this screen already shows it: just learn its id for opening
   if (h.dir === 'down' && [...rowsIn.values()].some(r => r.li.querySelector('.name').textContent === h.name)) return;
   histRow(h, false);
 }
@@ -450,7 +473,8 @@ async function saveScan(next) {
     body: JSON.stringify({ corners: full ? null : cur.corners, mode: cur.mode }) }).catch(() => null);
   closeReview();
   if (!r || !r.ok) { cur.job.r.sub("Couldn't save the scan", true); return toast("Laptop isn't reachable"); }
-  const { pages } = await r.json();
+  const { pages, saved } = await r.json();
+  if (saved) findable(cur.job.r, 'up', saved);
   cur.job.r.sub(`Opened on laptop${pages > 1 ? ' · page ' + pages : ''}`);
   scanPdfButton(cur.job.r, pages);
   toast(pages > 1 ? `Page ${pages} saved` : 'Scan opened on laptop');

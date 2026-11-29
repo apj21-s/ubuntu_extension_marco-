@@ -154,6 +154,7 @@ if wanted script bin/phone-link; then
   put "$REPO/share/phone-link/web" "$HOME/.local/share/phone-link/web"
   put "$REPO/share/phone-link/brand" "$HOME/.local/share/phone-link/brand"
   put "$REPO/share/phone-link/web/icon-192.png" "$HOME/.local/share/icons/phone-link.png"
+  put "$REPO/share/icons/hicolor/scalable/apps/dropline-symbolic.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/dropline-symbolic.svg"
   put "$REPO/config/dbus/io.arco.PhoneLink.service" "$HOME/.local/share/dbus-1/services/io.arco.PhoneLink.service"
   put "$REPO/share/phone-link/acme/duckdns-hook" "$HOME/.local/share/phone-link/acme/duckdns-hook"
   # this laptop's own certificate authority (made here, never stored in the repo); kept if it exists
