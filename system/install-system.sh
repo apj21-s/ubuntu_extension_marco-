@@ -97,6 +97,18 @@ if part "Dropline + Phone Drop: let phones on your hotspot / Wi-Fi reach them (T
   fi
 fi
 
+if part "Dropline: the hotspot answers Dropline's public name itself (works without internet)"; then
+  # only when a public certificate was set up (README: Dropline without a phone certificate)
+  name=$(ls "$T_HOME/.local/share/phone-link/acme/config/live" 2>/dev/null | grep -m1 '\.duckdns\.org$' || true)
+  if [ -n "$name" ]; then
+    mkdir -p /etc/NetworkManager/dnsmasq-shared.d
+    printf '%s\n' "# Dropline: answer its public name on the hotspot" "address=/$name/10.42.0.1" > /etc/NetworkManager/dnsmasq-shared.d/dropline.conf  # leak-check: ok
+    echo "   $name -> hotspot address"
+  else
+    echo "   no public certificate yet - nothing to do"
+  fi
+fi
+
 if part "Weekly system tidy (Sundays)"; then
   put "$SRC/sbin/weekly-tidy-root" /usr/local/sbin/weekly-tidy-root 755
   put "$SRC/systemd/weekly-tidy-root.service" /etc/systemd/system/weekly-tidy-root.service 644

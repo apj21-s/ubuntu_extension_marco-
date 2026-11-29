@@ -12,11 +12,11 @@ case "$1" in
       done
     fi
     for try in 1 2 3; do
-      nmcli connection up Hotspot >/dev/null 2>&1 && exit 0
+      nmcli connection up Hotspot >/dev/null 2>&1 && { "$HOME/.local/bin/phone-link" dns >/dev/null 2>&1 & exit 0; }
       sleep 2
     done
     "$HOME/.local/bin/notify" -i network-wireless-hotspot-symbolic "Hotspot didn't start" "Try again in a few seconds."
     exit 1 ;;
-  off) nmcli connection down Hotspot >/dev/null 2>&1; exit 0 ;;
+  off) nmcli connection down Hotspot >/dev/null 2>&1; ("$HOME/.local/bin/phone-link" dns >/dev/null 2>&1 &); exit 0 ;;
   *) echo "Usage: hotspot on|off"; exit 2 ;;
 esac

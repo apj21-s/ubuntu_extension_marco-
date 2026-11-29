@@ -16,7 +16,7 @@ blocks) is always installed. Settings for extensions you skip stay harmlessly un
 
 | Owner | Features |
 |---|---|
-| arco | 44 features, 18 third-party extensions, 9 system steps |
+| arco | 46 features, 18 third-party extensions, 10 system steps |
 | sagar | 16 features, 1 third-party extensions, 6 system steps |
 
 ## arco
@@ -47,6 +47,8 @@ blocks) is always installed. Settings for extensions you skip stay harmlessly un
 | **phone-drop-toggle** | Phone Drop quick settings tile: phone-drop-toggle on / off / status | `bin/phone-drop-toggle` |
 | **phone-float** | While you drag a file or text from any app, a phone floats in at the right edge; drop on it to send it to your phone with Phone Drop. Runs ~/.local/bin/phone-float. | `extensions/custom/phone-float@arco`<br>`bin/phone-float` |
 | **phone-link** | Phone Link - your paired phone and this laptop, always one tap apart | `bin/phone-link`<br>`applications/phone-link.desktop`<br>`systemd/user/phone-link.service` |
+| **phone-link-cert** | Dropline: renew the Let's Encrypt certificate when it is due | `systemd/user/phone-link-cert.service`<br>`systemd/user/phone-link-cert.timer` |
+| **phone-link-dns** | Dropline: point the public name at this laptop's current address | `systemd/user/phone-link-dns.service`<br>`systemd/user/phone-link-dns.timer` |
 | **phone-link-pair** | Dropline window: your paired phones (battery, connected, remove), the phone's clipboard history, and pairing | `bin/phone-link-pair` |
 | **phone-link.socket** |  | `systemd/user/phone-link.socket` |
 | **popout** | Picture-in-picture for any window: Super+P floats a live mini copy of the focused window above everything. Drag it to move it (it snaps to a corner), scroll to resize, double-click to go back to the window. Super+P again closes it. | `extensions/custom/popout@arco` |
@@ -92,6 +94,7 @@ Third-party extensions added (made by others, chosen by arco):
 System steps (in `system/install-system.sh`):
 
 - Dropline + Phone Drop: let phones on your hotspot / Wi-Fi reach them (TCP 47800, 47802)
+- Dropline: the hotspot answers Dropline's public name itself (works without internet)
 - File index for the Super+F file finder (plocate)
 - Hotspot guard (asks before new devices use your hotspot) + Stay Awake link
 - Intel SOF sound fix

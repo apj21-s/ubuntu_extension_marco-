@@ -52,6 +52,25 @@ Things you add yourself (deliberately not in the repo):
 
 ## What's inside
 
+### Dropline without a phone certificate
+
+Banking/UPI apps (BHIM and others) refuse to run while any user-installed certificate is on the phone, so Dropline uses a normal, publicly trusted certificate for a free name instead. One-time setup on each laptop:
+
+1. On **duckdns.org**, sign in and create a subdomain (e.g. `yourname-dropline`).
+2. Save its token only on the laptop: `install -m 600 /dev/stdin ~/.config/phone-drop/duckdns.token` (paste the token, then Ctrl+D).
+3. Get the certificate (Let's Encrypt checks the name through DuckDNS; no email is registered):
+   ```bash
+   A=~/.local/share/phone-link/acme
+   certbot certonly --non-interactive --agree-tos --register-unsafely-without-email \
+     --config-dir $A/config --work-dir $A/work --logs-dir $A/logs \
+     --manual --preferred-challenges dns --manual-auth-hook "$A/duckdns-hook auth" --manual-cleanup-hook "$A/duckdns-hook cleanup" \
+     --key-type ecdsa -d yourname-dropline.duckdns.org
+   systemctl --user restart phone-link.service && phone-link dns --force
+   ```
+4. Run the system part once more (or log out and in) so the hotspot answers the name without internet.
+
+After that it looks after itself: `phone-link-dns.timer` points the name at the laptop's current address (the hotspot while it is on, otherwise the current Wi-Fi), and `phone-link-cert.timer` renews the certificate. Without these steps Dropline falls back to the laptop's own certificate, which the phone has to trust by installing it.
+
 ### My own extensions (`extensions/custom/`)
 | Extension | What it does |
 |---|---|
@@ -62,7 +81,7 @@ Things you add yourself (deliberately not in the repo):
 | **Drop Shelf** | A hidden Mac-style shelf at the top center: rest the cursor at the top edge (or drag something there) and it slides out. Drop files, images or text on it, then drag them into any other window |
 | **Drag Switch** | While dragging from any app: hold over a dock icon to bring that app's window forward (even on another workspace), hold at the left/right screen edge to switch workspace, push to the dock edge to reveal a hidden dock |
 | **Pop-out** | Picture-in-picture for any window: `Super+P` floats a live mini copy of the focused window above everything (keeps playing while you work). Drag to move (snaps to a corner), scroll to resize, double-click to go back, hover for See-through and Close. `Super+P` again closes it; `> popout` in the File Finder pops out any window |
-| **Dropline** | Your phone and laptop, paired once. The **Dropline** app on the phone (installed from the browser, no app store) sends photos, files, scans and links to the laptop, and anything you drop on Phone Float lands on the phone, into a `Dropline` folder you pick once. Files arrive in `~/Downloads/Dropline/`. Also: **Scan** (camera, drag the page corners, Color / B&W / Original; the laptop straightens and opens it, **Make PDF** makes a searchable PDF of the session), **clipboard history** both ways, links shared to Dropline open in the laptop's browser, a speed test, and transfer history that survives a refresh. Pairing: Quick Settings tile **Dropline** (or the Dropline app in the grid) shows a one-time QR, you click Allow. Security: the laptop's own certificate authority (made by `phone-link init`, limited to local addresses), a 256-bit key per phone (only hashes stored), lockout after 5 wrong keys (Unblock in the Dropline window), pairing only over the hotspot, any network can be blocked. Resumable uploads in 8 MB pieces, adaptive parallelism; ~460 Mbit/s phone to laptop on the 5 GHz hotspot |
+| **Dropline** | Your phone and laptop, paired once. The **Dropline** app on the phone (installed from the browser, no app store) sends photos, files, scans and links to the laptop, and anything you drop on Phone Float lands on the phone. Files arrive in `~/Downloads/Dropline/`. Also: **Scan** (camera, drag the page corners, Color / B&W / Original; the laptop straightens and opens it, **Make PDF** makes a searchable PDF of the session), **clipboard history** both ways, links shared to Dropline open in the laptop's browser, a speed test, and transfer history that survives a refresh. Pairing: Quick Settings tile **Dropline** (or the Dropline app in the grid) shows a one-time QR, you click Allow. Security: a real Let's Encrypt certificate for your own free DuckDNS name (nothing to install on the phone, so banking apps that refuse user certificates keep working; see *Dropline without a phone certificate* below), a 256-bit key per phone (only hashes stored), lockout after 5 wrong keys (Unblock in the Dropline window), pairing needs a one-time code and Allow on the laptop, any network can be blocked. Phone notifications (Web Push, end-to-end encrypted) even when the app is closed. Resumable uploads in 8 MB pieces, adaptive parallelism; ~460 Mbit/s phone to laptop on the 5 GHz hotspot |
 | **Phone Drop** | One-off sharing with any phone, no pairing: `Super+B` (or the Drop Shelf's Phone button, Files > right-click > Scripts > Send to phone, `> phone`, or Shift+Enter on a File Finder result) shows a QR code. The phone's camera opens a page to download the files (or all as a zip) and to upload files back into `~/Downloads/Dropline/`. Works over your hotspot or the same Wi-Fi; the secret link only works while the window is open. Good for a friend's phone |
 | **Timers** | Android-style timers from the File Finder (`> timer 25`, `> timer 10 tea`): a countdown next to the clock (click it to pause, add a minute or cancel), a quiet notification with Pause / +1 min / Cancel while it runs, and when it ends an alarm notification that stays on screen with the alarm sound repeating until Stop (or +1 min). Timers survive restarts and logouts |
 | **Wallpaper Mood** | The accent colour follows the wallpaper: change the wallpaper and the dock dots, notification badges, click ripple, charging ring, hotspot and screenshot cards, drag bar, Drop Shelf and File Finder all recolour to its most vivid colour within a second. `wallpaper-mood fixed` goes back to the fixed crimson, `wallpaper-mood auto` follows the wallpaper again |

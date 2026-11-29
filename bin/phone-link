@@ -2,6 +2,7 @@
 """Phone Link - your paired phone and this laptop, always one tap apart.
 
   phone-link init            make this laptop's own certificate authority + server certificate (once)
+  phone-link dns             point the DuckDNS name at this laptop's current address (a timer runs this)
   phone-link serve           the background service (systemd starts it; you never need to)
   phone-link pair            show a one-time QR code to pair a new phone
   phone-link send FILE...    send files to the connected phone (queued if none is connected)
@@ -40,7 +41,25 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HOME = os.path.expanduser("~")
 PORT = 47800
 HOTSPOT_IP = "10.42.0.1"  # NetworkManager's standard hotspot address, the same on every laptop (leak-check: ok)
-NAME_HOST = socket.gethostname().lower() + ".local"   # the one address phones use on every network (mDNS)
+LOCAL_NAME = socket.gethostname().lower() + ".local"  # mDNS name (works with this laptop's own certificate)
+ACME_LIVE = os.path.join(os.path.expanduser("~"), ".local", "share", "phone-link", "acme", "config", "live")
+
+
+def public_cert():
+    """(name, fullchain, key) of a publicly trusted certificate (Let's Encrypt via DuckDNS), if there is one.
+    With it the phone needs no certificate installed, so banking apps that refuse user certificates are happy."""
+    try:
+        for name in sorted(os.listdir(ACME_LIVE)):
+            d = os.path.join(ACME_LIVE, name)
+            if os.path.isfile(os.path.join(d, "fullchain.pem")):
+                return name, os.path.join(d, "fullchain.pem"), os.path.join(d, "privkey.pem")
+    except OSError:
+        pass
+    return None
+
+
+PUBLIC = public_cert()
+NAME_HOST = PUBLIC[0] if PUBLIC else LOCAL_NAME   # the address phones use
 CONF = os.path.join(HOME, ".config", "phone-drop")
 STATE = os.path.join(HOME, ".local", "state", "phone-drop")
 SHARE = os.path.join(HOME, ".local", "share", "phone-link")
@@ -413,6 +432,8 @@ class Hub:
 
     def detach(self, dev, q):
         with self.lock:
+            if dev in self.devices:
+                self.devices[dev]["visible"] = False
             lst = self.streams.get(dev, [])
             if q in lst:
                 lst.remove(q)
@@ -453,10 +474,34 @@ class Hub:
             self.outbox.extend(items)
             self._save_outbox()
             live = bool(self.streams.get(dev))
+            on_screen = live and self.devices[dev].get("visible", False)
         for it in items:
             log("offered", name=it["name"], size=it["size"], to=self.devices[dev]["name"])
         self.push(dev, "out", self.out_for(dev))
+        if not on_screen:   # closed, or open but not on screen (Android freezes it there): notify
+            files = [i for i in items if i["kind"] != "text"]
+            if files:
+                title = f"{laptop_name()} sent " + (files[0]["name"] if len(files) == 1 else f"{len(files)} files")
+                body = "Tap to save it" if len(files) == 1 else "Tap to save them"
+            else:
+                title, body = f"Text from {laptop_name()}", items[0].get("text", "")[:120]
+            self.notify_phone(dev, {"title": title, "body": body, "tag": "incoming"})
         return "live" if live else "queued"
+
+    def notify_phone(self, dev, payload):
+        sub = self.devices.get(dev, {}).get("push")
+        if not sub:
+            return
+
+        def job():
+            code = push_send(sub, payload)
+            log("push", to=self.devices.get(dev, {}).get("name"), status=code)
+            if code in (404, 410):   # the phone unsubscribed or reinstalled: forget it
+                with self.lock:
+                    if dev in self.devices:
+                        self.devices[dev].pop("push", None)
+                        self._save_devices()
+        threading.Thread(target=job, daemon=True).start()
 
     def out_for(self, dev):
         with self.lock:
@@ -481,6 +526,78 @@ class Hub:
         """True while anything would be lost or interrupted by exiting."""
         with self.lock:
             return bool(self.streams) or bool(self.pairs) or any(now() - u.get("touched", 0) < 120 for u in self.uploads.values())
+
+
+# ---------------------------------------------------------------- web push (phone notifications while the app is closed)
+# RFC 8291 (aes128gcm message encryption) + RFC 8292 (VAPID). The push service only relays an
+# encrypted blob; it cannot read it. Keys: ~/.config/phone-drop/vapid.pem (this laptop only).
+VAPID = os.path.join(CONF, "vapid.pem")
+
+
+def b64u(b):
+    import base64
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def b64u_dec(s):
+    import base64
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def vapid_key():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    if os.path.exists(VAPID):
+        with open(VAPID, "rb") as f:
+            return serialization.load_pem_private_key(f.read(), None)
+    key = ec.generate_private_key(ec.SECP256R1())
+    os.makedirs(CONF, mode=0o700, exist_ok=True)
+    fd = os.open(VAPID, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    return key
+
+
+def raw_public(key):
+    from cryptography.hazmat.primitives import serialization
+    return key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+
+
+def push_send(sub, payload):
+    """Send one encrypted notification. Returns the push service's HTTP status (0 on network error)."""
+    import urllib.request
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    hm = lambda k, d: hmac.new(k, d, hashlib.sha256).digest()  # noqa: E731
+    ua_pub, auth = b64u_dec(sub["keys"]["p256dh"]), b64u_dec(sub["keys"]["auth"])
+    eph = ec.generate_private_key(ec.SECP256R1())
+    as_pub = raw_public(eph)
+    shared = eph.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ua_pub))
+    ikm = hm(hm(auth, shared), b"WebPush: info\x00" + ua_pub + as_pub + b"\x01")[:32]
+    salt = secrets.token_bytes(16)
+    prk = hm(salt, ikm)
+    cek = hm(prk, b"Content-Encoding: aes128gcm\x00\x01")[:16]
+    nonce = hm(prk, b"Content-Encoding: nonce\x00\x01")[:12]
+    body = salt + (4096).to_bytes(4, "big") + bytes([len(as_pub)]) + as_pub + \
+        AESGCM(cek).encrypt(nonce, json.dumps(payload).encode() + b"\x02", None)
+    key = vapid_key()
+    aud = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(sub["endpoint"]))
+    seg = lambda o: b64u(json.dumps(o, separators=(",", ":")).encode())  # noqa: E731
+    head = seg({"typ": "JWT", "alg": "ES256"}) + "." + seg({"aud": aud, "exp": int(now()) + 12 * 3600, "sub": "mailto:dropline@localhost.invalid"})
+    r, s_ = decode_dss_signature(key.sign(head.encode(), ec.ECDSA(hashes.SHA256())))
+    jwt = head + "." + b64u(r.to_bytes(32, "big") + s_.to_bytes(32, "big"))
+    req = urllib.request.Request(sub["endpoint"], data=body, method="POST", headers={
+        "TTL": "86400", "Urgency": "high", "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream",
+        "Authorization": f"vapid t={jwt}, k={b64u(raw_public(key))}"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except OSError:
+        return 0
 
 
 # ---------------------------------------------------------------- scans
@@ -761,7 +878,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def host_ok(self):
         host = (self.headers.get("Host") or "").lower()
-        return host in (f"{HOTSPOT_IP}:{PORT}", f"{NAME_HOST}:{PORT}")
+        return host in (f"{HOTSPOT_IP}:{PORT}", f"{LOCAL_NAME}:{PORT}", f"{NAME_HOST}:{PORT}")
 
     def origin_ok(self):
         """State-changing requests must come from our own pages."""
@@ -800,6 +917,9 @@ class Handler(BaseHTTPRequestHandler):
     def route(self, method):
         hub = self.hub
         hub.last_activity = now()
+        if os.environ.get("DROPLINE_TRACE") or os.path.exists(os.path.join(STATE, "trace")):   # temporary request trace
+            log("req", m=method, path=self.path.split("?")[0][:60], host=(self.headers.get("Host") or "")[:40],
+                tls=self.tls, ip=self.ip)
         if not self.host_ok():
             log("bad-host", ip=self.ip, host=self.headers.get("Host"))
             self.close_connection = True
@@ -810,9 +930,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlsplit(self.path)
         path, query = url.path, urllib.parse.parse_qs(url.query)
         parts = [p for p in path.split("/") if p]
-        pairing = parts[:1] == ["p"] or parts[:2] == ["api", "pair"] or path in ("/ca.crt", "/setup.js")
-        if pairing and not hub.hotspot_here(self.connection.getsockname()[0]):
-            return self.reply(403, "Pair new phones on the laptop's hotspot.", "text/plain; charset=utf-8")
+        # pairing works on any network that isn't blocked: it needs the one-time code (2 minutes) and
+        # someone clicking Allow on this laptop, so being on the same network alone gets nobody in
 
         # plain HTTP: only the certificate and the pairing start page
         if not self.tls:
@@ -865,6 +984,9 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST" and api == ["status"]:
                 b = self.json_body()
                 lvl = b.get("battery")
+                if "visible" in b and len(b) == 1:   # the app came to the screen or left it
+                    hub.touch(dev, visible=bool(b["visible"]))
+                    return self.reply(204)
                 hub.touch(dev, battery=float(lvl) if isinstance(lvl, (int, float)) else None, charging=bool(b.get("charging")))
                 hub.on_event("changed", None)
                 return self.reply(204)
@@ -885,6 +1007,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_scan(method, dev, api[1])
             if api[:1] == ["speed"]:  # speed test: nothing is saved anywhere
                 return self.api_speed(method, dev, api[1:], query)
+            if method == "GET" and api == ["push", "key"]:
+                return self.reply(200, {"key": b64u(raw_public(vapid_key()))})
+            if method == "POST" and api == ["push", "sub"]:
+                b = self.json_body()
+                ep, keys = str(b.get("endpoint", "")), b.get("keys") or {}
+                if not ep.startswith("https://") or not keys.get("p256dh") or not keys.get("auth"):
+                    raise ValueError("subscription")
+                with hub.lock:
+                    hub.devices[dev]["push"] = {"endpoint": ep, "keys": {"p256dh": str(keys["p256dh"]), "auth": str(keys["auth"])}}
+                    hub._save_devices()
+                log("push-subscribed", name=hub.devices[dev]["name"], service=urllib.parse.urlsplit(ep).netloc)
+                hub.notify_phone(dev, {"title": "Dropline notifications are on", "body": f"You'll hear from {laptop_name()} even when the app is closed", "tag": "hello"})
+                return self.reply(204)
+            if method == "DELETE" and api == ["push", "sub"]:
+                with hub.lock:
+                    hub.devices[dev].pop("push", None)
+                    hub._save_devices()
+                return self.reply(204)
+            if method == "POST" and api == ["diag"]:  # what the phone app sees (for fixing delivery problems)
+                log("diag", **{k: v for k, v in self.json_body().items() if isinstance(v, (str, int, float, bool)) or v is None})
+                return self.reply(204)
             if method == "POST" and api == ["migrate"]:
                 code = secrets.token_urlsafe(16)
                 with hub.lock:
@@ -1133,6 +1276,8 @@ class Handler(BaseHTTPRequestHandler):
     def api_file(self, method, dev, oid, rest):
         hub = self.hub
         item = hub.take(dev, oid)
+        log("fetch", name=item["name"] if item else None, id=oid, method=method, range=self.headers.get("Range"),
+            dest=self.headers.get("Sec-Fetch-Dest"), mode=self.headers.get("Sec-Fetch-Mode"))
         if not item:
             return self.reply(404, {"error": "gone"})
         if method == "POST" and rest == ["done"]:  # text copied or dismissed on the phone
@@ -1323,6 +1468,16 @@ class Server(ThreadingHTTPServer):
         self.ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         self.ctx.load_cert_chain(os.path.join(TLS, "server.crt"), os.path.join(TLS, "server.key"))
         self.ctx.set_alpn_protocols(["http/1.1"])
+        if PUBLIC:   # the public name gets the Let's Encrypt certificate; IPs and .local keep this laptop's own
+            pub = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            pub.minimum_version = ssl.TLSVersion.TLSv1_2
+            pub.load_cert_chain(PUBLIC[1], PUBLIC[2])
+            pub.set_alpn_protocols(["http/1.1"])
+
+            def pick(sock, server_name, _ctx):
+                if server_name and server_name.lower() == PUBLIC[0]:
+                    sock.context = pub
+            self.ctx.sni_callback = pick
 
     def finish_request(self, request, client_address):
         # runs in the connection's own thread: the TLS handshake never blocks other phones
@@ -1425,7 +1580,8 @@ class Desktop:
             with hub.lock:
                 hub.pairs[code] = {"expires": now() + PAIR_TTL_S, "state": "new"}
             log("pair-start")
-            return invocation.return_value(GLib.Variant("(s)", (f"http://{NAME_HOST}:{PORT}/p/{code}",)))
+            scheme = "https" if PUBLIC else "http"
+            return invocation.return_value(GLib.Variant("(s)", (f"{scheme}://{NAME_HOST}:{PORT}/p/{code}",)))
         if method == "Answer":
             code, allow = args
             self._answer(code, allow)
@@ -1809,12 +1965,55 @@ subjectAltName=IP:{HOTSPOT_IP},DNS:{host}.local,DNS:{host.lower()}.local\nauthor
     print("made a new certificate authority and server certificate in", TLS)
 
 
+def update_dns(force=False):
+    """Keep the public name pointing at this laptop: the hotspot address while the hotspot is on,
+    otherwise the address on the current Wi-Fi (or cable), skipping networks you blocked.
+    Talks to DuckDNS only when the address changed."""
+    import subprocess
+    import urllib.request
+    if not PUBLIC or not PUBLIC[0].endswith(".duckdns.org"):
+        return
+    token_file = os.path.join(CONF, "duckdns.token")
+    try:
+        with open(token_file) as f:
+            token = f.read().strip()
+    except OSError:
+        return
+    blocked = set(load_json(SETTINGS, {}).get("blocked", []))
+    hub_nets = Hub.networks(type("N", (), {"_nets": {}, "_nets_at": 0.0, "settings": {"blocked": list(blocked)}})(), fresh=True)
+    rank = lambda kv: (0 if kv[1]["hotspot"] else 1 if kv[1]["type"] == "802-11-wireless" else 2)  # noqa: E731
+    cands = [kv for kv in sorted(hub_nets.items(), key=rank) if kv[1]["allowed"] and ":" not in kv[0]]
+    if not cands:
+        return
+    ip = cands[0][0]
+    state = os.path.join(STATE, "dns-ip")
+    try:
+        with open(state) as f:
+            if f.read().strip() == ip and not force:
+                return
+    except OSError:
+        pass
+    sub = PUBLIC[0][: -len(".duckdns.org")]
+    try:
+        with urllib.request.urlopen(f"https://www.duckdns.org/update?domains={sub}&token={token}&ip={ip}", timeout=10) as r:
+            ok = r.read().decode().strip() == "OK"
+    except OSError:
+        ok = False
+    if ok:
+        os.makedirs(STATE, mode=0o700, exist_ok=True)
+        with open(state, "w") as f:
+            f.write(ip)
+    log("dns", name=PUBLIC[0], ip=ip, via=cands[0][1]["name"], ok=ok)
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "status"
     if cmd == "serve":
         return serve()
     if cmd == "init":
         return init_tls(force="--force" in argv)
+    if cmd == "dns":
+        return update_dns(force="--force" in argv)
     if cmd == "send":
         print(bus_call("Send", ([os.path.abspath(p) for p in argv[2:]], "", ""), "(asss)")[0])
         return

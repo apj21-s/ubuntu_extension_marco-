@@ -1,0 +1,10 @@
+[Unit]
+Description=Dropline: keep the public name pointing at this laptop
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

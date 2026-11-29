@@ -142,7 +142,7 @@ run systemctl --user daemon-reload
 for u in fix-audio-login.service headphone-magic.service organize-downloads.path \
   organize-downloads.timer power-auto.service session-keeper-restore.service \
   session-keeper-save.timer weekly-tidy.timer presence.service stay-awake-restore.service \
-  phone-link.socket; do
+  phone-link.socket phone-link-dns.timer phone-link-cert.timer; do
   wanted service "systemd/user/$u" && run systemctl --user enable "$u"
 done
 # File indexing off (saves CPU and battery).
@@ -155,6 +155,7 @@ if wanted script bin/phone-link; then
   put "$REPO/share/phone-link/brand" "$HOME/.local/share/phone-link/brand"
   put "$REPO/share/phone-link/web/icon-192.png" "$HOME/.local/share/icons/phone-link.png"
   put "$REPO/config/dbus/io.arco.PhoneLink.service" "$HOME/.local/share/dbus-1/services/io.arco.PhoneLink.service"
+  put "$REPO/share/phone-link/acme/duckdns-hook" "$HOME/.local/share/phone-link/acme/duckdns-hook"
   # this laptop's own certificate authority (made here, never stored in the repo); kept if it exists
   run "$HOME/.local/bin/phone-link" init
 else

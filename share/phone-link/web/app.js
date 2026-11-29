@@ -79,7 +79,7 @@ async function me() {
 function connect() {
   const es = new EventSource('/api/events');
   es.addEventListener('hello', e => {
-    const d = JSON.parse(e.data); via = d.via || ''; setLinked(true); $('laptop').textContent = d.laptop;
+    const d = JSON.parse(e.data); via = d.via || ''; setLinked(true); $('laptop').textContent = d.laptop; reportVisible();
     history(); inbound(d.out); battery(); shared(); capturePhoneClip();
   });
   es.addEventListener('history', e => historyLive(JSON.parse(e.data)));
@@ -89,11 +89,11 @@ function connect() {
 }
 
 // ---------- laptop -> phone ----------
-const started = new Set(JSON.parse(sessionStorage.getItem('started') || '[]'));
+const started = new Set();   // in memory only: after a reload, anything still queued on the laptop is tried again
 const rowsIn = new Map();
 function inbound(items) {
   const ids = new Set(items.map(i => i.id));
-  for (const [id, r] of rowsIn) if (!ids.has(id) && !r.done) { r.done = true; r.bar(null); if (!r.text) r.sub(r.size + (folder ? ` · Saved to ${folder.name}` : ' · Saved to Downloads')); }
+  for (const [id, r] of rowsIn) if (!ids.has(id) && !r.done) { r.done = true; r.bar(null); if (!r.text) r.sub(r.size + ' · Saved to Downloads'); if (waiting.delete(id)) showSaveBar(); }
   for (const it of items) {
     if (rowsIn.has(it.id)) continue;
     if (it.kind === 'text') {
@@ -112,88 +112,44 @@ function inbound(items) {
     r.size = size(it.size);
     rowsIn.set(it.id, r);
     if (!started.has(it.id)) {
-      started.add(it.id); sessionStorage.setItem('started', JSON.stringify([...started]));
+      started.add(it.id);
       receive(it, r);
     }
   }
 }
 
-// ---------- where laptop files land on the phone: a "Dropline" folder you pick once ----------
-// (File System Access; without it, or before a folder is picked, Chrome's Downloads is used)
-const canPick = 'showDirectoryPicker' in window;
-let folder = null;
-const db = () => new Promise((ok, bad) => {
-  const q = indexedDB.open('dropline', 1);
-  q.onupgradeneeded = () => q.result.createObjectStore('kv');
-  q.onsuccess = () => ok(q.result); q.onerror = () => bad(q.error);
-});
-async function kv(key, value) {
-  const d = await db();
-  return new Promise((ok, bad) => {
-    const t = d.transaction('kv', value === undefined ? 'readonly' : 'readwrite').objectStore('kv');
-    const q = value === undefined ? t.get(key) : t.put(value, key);
-    q.onsuccess = () => ok(q.result); q.onerror = () => bad(q.error);
-  });
+// ---------- laptop -> phone: Chrome's Downloads (it resumes cut downloads by itself) ----------
+const waiting = new Map();   // id -> [item, row]: Chrome wants a tap before it downloads
+const tapped = () => !navigator.userActivation || navigator.userActivation.hasBeenActive;
+function needTap(it, r, why) {
+  waiting.set(it.id, [it, r]);
+  r.bar(null); r.sub(`${size(it.size)} · ${why}`);
+  r.li.onclick = () => retryWaiting();
+  showSaveBar();
 }
-async function loadFolder() {
-  if (!canPick) return;
-  try { folder = await kv('folder') || null; } catch (e) { folder = null; }
-  showFolder();
+function showSaveBar() {
+  const n = waiting.size;
+  $('saveAll').hidden = !n;
+  if (n) $('saveAllText').textContent = `${n === 1 ? 'A file' : n + ' files'} from ${$('laptop').textContent}`;
 }
-function showFolder() {
-  $('folderBanner').hidden = !canPick;
-  $('folderText').textContent = folder ? folder.name : 'Downloads · pick a Dropline folder';
-  $('folderBtn').textContent = folder ? 'Change' : 'Choose';
+$('saveAllBtn').onclick = () => retryWaiting();
+const APP_VERSION = 'q7';
+async function diag(stage, extra) {   // what the app sees, logged on the laptop (for fixing delivery problems)
+  fetch('/api/diag', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.assign({
+    v: APP_VERSION, stage, tapped: tapped(), visible: !document.hidden,
+    standalone: matchMedia('(display-mode: standalone)').matches }, extra || {})) }).catch(() => {});
 }
-$('folderBtn').onclick = async () => {
-  try {
-    const h = await showDirectoryPicker({ id: 'dropline', mode: 'readwrite', startIn: 'downloads' });
-    folder = h; await kv('folder', h); showFolder();
-    toast(`Saving to “${h.name}”`);
-    retryWaiting();
-  } catch (e) { if (e.name !== 'AbortError') toast("Couldn't use that folder"); }
-};
-async function writable() {
-  if (!folder) return false;
-  try { return (await folder.queryPermission({ mode: 'readwrite' })) === 'granted'; } catch (e) { return false; }
-}
-async function freeName(name) {
-  const dot = name.lastIndexOf('.'), stem = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
-  for (let n = 0; ; n++) {
-    const candidate = n ? `${stem} (${n})${ext}` : name;
-    try { await folder.getFileHandle(candidate); } catch (e) { return candidate; }   // NotFound: free
-  }
-}
-const waiting = new Map();   // id -> [item, row] needing a tap to allow the folder again
 async function receive(it, r) {
-  if (!canPick || !folder) {   // Chrome's download manager takes it (and resumes if cut)
-    const a = document.createElement('a'); a.href = `/api/f/${it.id}`; a.download = it.name; a.click();
-    return;
-  }
-  if (!(await writable())) {
-    waiting.set(it.id, [it, r]);
-    r.sub(size(it.size) + ' · Tap to save');
-    r.li.onclick = async () => {
-      try { if ((await folder.requestPermission({ mode: 'readwrite' })) === 'granted') retryWaiting(); } catch (e) {}
-    };
-    return;
-  }
-  try {
-    const name = await freeName(it.name);
-    const res = await fetch(`/api/f/${it.id}`);
-    if (!res.ok) throw new Error(res.status);
-    const out = await (await folder.getFileHandle(name, { create: true })).createWritable();
-    let got = 0;
-    const count = new TransformStream({ transform(chunk, c) { got += chunk.byteLength; r.bar(it.size ? 100 * got / it.size : 100); c.enqueue(chunk); } });
-    await res.body.pipeThrough(count).pipeTo(out);
-    r.bar(null); r.sub(`${size(it.size)} · Saved to ${folder.name}`); r.done = true;
-  } catch (e) {
-    r.bar(null); r.sub(size(it.size) + ' · Failed, tap to retry', true);
-    waiting.set(it.id, [it, r]); r.li.onclick = () => retryWaiting();
-  }
+  if (!r.li.isConnected || r.done) return;
+  if (!tapped()) return needTap(it, r, 'Waiting for one tap');   // Chrome ignores downloads before the first tap
+  const a = document.createElement('a'); a.href = `/api/f/${it.id}`; a.download = it.name; a.click();
+  r.sub(size(it.size) + ' · Saving to Downloads');
+  // the laptop drops the item from the queue once the last byte went out; if that never happens,
+  // Chrome blocked or lost it: ask for a tap instead of showing "Downloading" forever
+  setTimeout(() => { if (!r.done && rowsIn.get(it.id) === r && !waiting.has(it.id)) needTap(it, r, 'Didn\'t save · tap Save all'); }, 20000 + it.size / 2e6 * 1000);
 }
 function retryWaiting() {
-  const items = [...waiting.values()]; waiting.clear();
+  const items = [...waiting.values()]; waiting.clear(); showSaveBar();
   for (const [it, r] of items) { r.li.onclick = null; receive(it, r); }
 }
 
@@ -502,6 +458,54 @@ async function saveScan(next) {
 $('rvSave').onclick = () => saveScan(false);
 $('rvNext').onclick = () => saveScan(true);
 
+// ---------- notifications like any other app (Web Push when the app is closed) ----------
+const canNotify = 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window;
+async function showNotifyState() {
+  $('notifyRow').hidden = !canNotify;
+  if (!canNotify) return;
+  let sub = null;
+  try { sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); } catch (e) {}
+  const on = Notification.permission === 'granted' && sub;
+  $('notifyText').textContent = Notification.permission === 'denied' ? 'Blocked · allow in Android settings for this app'
+    : on ? 'On · even when the app is closed' : 'Know when the laptop sends something';
+  $('notifyBtn').textContent = on ? 'Turn off' : 'Turn on';
+  $('notifyBtn').hidden = Notification.permission === 'denied';
+  return on;
+}
+$('notifyBtn').onclick = async () => {
+  const reg = await navigator.serviceWorker.ready;
+  const cur = await reg.pushManager.getSubscription().catch(() => null);
+  if (cur && Notification.permission === 'granted') {   // turn off
+    await cur.unsubscribe().catch(() => {});
+    fetch('/api/push/sub', { method: 'DELETE' }).catch(() => {});
+    toast('Notifications off'); return showNotifyState();
+  }
+  if ((await Notification.requestPermission()) !== 'granted') { toast('Notifications not allowed'); return showNotifyState(); }
+  try {
+    const { key } = await (await fetch('/api/push/key')).json();
+    const raw = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - key.length % 4) % 4)), c => c.charCodeAt(0));
+    const sub = cur || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
+    const r = await fetch('/api/push/sub', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(sub.toJSON()) });
+    if (!r.ok) throw new Error(r.status);
+    toast('Notifications on');
+  } catch (e) { toast("Couldn't turn on notifications (needs internet)"); diag('push-subscribe-failed', { err: String(e).slice(0, 160) }); }
+  showNotifyState();
+};
+// app open but in the background: the page itself posts the notification (the laptop only pushes when the app is closed)
+function reportVisible() {
+  fetch('/api/status', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ visible: !document.hidden }),
+    keepalive: true }).catch(() => {});
+}
+document.addEventListener('visibilitychange', reportVisible);
+addEventListener('pagehide', () => { if (!document.hidden) return; reportVisible(); });
+async function notifyIncoming(items) {
+  if (!document.hidden || !canNotify || Notification.permission !== 'granted' || !items.length) return;
+  const files = items.filter(i => i.kind !== 'text');
+  const reg = await navigator.serviceWorker.ready;
+  reg.showNotification(files.length ? `${$('laptop').textContent} sent ${files.length === 1 ? files[0].name : files.length + ' files'}` : `Text from ${$('laptop').textContent}`,
+    { body: files.length ? 'Tap to save' : (items[0].text || '').slice(0, 120), tag: 'incoming', renotify: true, icon: '/icon-192.png', badge: '/icon-mono-512.png', data: { url: '/app' } });
+}
+
 // ---------- clipboard: pick from the laptop's history; the phone's copies go to the laptop's list ----------
 async function openClips() {
   $('scrim').hidden = false; void $('sheet').offsetWidth; $('sheet').classList.add('on');
@@ -565,7 +569,8 @@ $('installbtn').onclick = async () => { if (!installEv) return; installEv.prompt
 addEventListener('appinstalled', () => { $('install').hidden = true; toast('Installed'); });
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
-loadFolder();
+diag('boot');
+showNotifyState();
 // Phones paired at the old hotspot address move to the laptop's name, which works on every trusted network.
 async function moveToName() {
   if (!/^\d+\.\d+\.\d+\.\d+$/.test(location.hostname)) return false;

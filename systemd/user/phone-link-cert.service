@@ -1,0 +1,9 @@
+[Unit]
+Description=Dropline: renew the Let's Encrypt certificate when it is due
+After=network-online.target
+# only once a public certificate has been set up
+ConditionPathExists=%h/.local/share/phone-link/acme/config/live
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/certbot renew --quiet --config-dir %h/.local/share/phone-link/acme/config --work-dir %h/.local/share/phone-link/acme/work --logs-dir %h/.local/share/phone-link/acme/logs --deploy-hook "systemctl --user restart phone-link.service"
