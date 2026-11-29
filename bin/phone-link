@@ -208,17 +208,20 @@ class Hub:
     def _save_devices(self):
         save_json(DEVICES, self.devices)
 
-    def remember(self, dev, direction, kind, name, size=0, text=None):
-        """Transfer history, kept per phone so the app shows it after a refresh or reinstall."""
-        entry = {"t": now(), "dir": direction, "kind": kind, "name": name[:200], "size": size}
+    def remember(self, dev, direction, kind, name, size=0, text=None, path=None):
+        """Transfer history, kept per phone so the app shows it after a refresh or reinstall.
+        `path` (where the file is on this laptop) stays here; the phone only ever sees the entry's id."""
+        entry = {"id": secrets.token_hex(5), "t": now(), "dir": direction, "kind": kind, "name": name[:200], "size": size}
         if text is not None:
             entry["text"] = text[:2000]
+        if path:
+            entry["path"] = path
         with self.lock:
             lst = self.history.setdefault(dev, [])
             lst.append(entry)
             del lst[:-HISTORY_KEEP]
             save_json(HISTORY, self.history)
-        self.push(dev, "history", entry)
+        self.push(dev, "history", public_entry(entry))
 
     def add_phone_clip(self, dev, text):
         with self.lock:
@@ -795,6 +798,11 @@ def make_scan_pdf(hub):
 
 
 # ---------------------------------------------------------------- laptop clipboard history
+def public_entry(h):
+    """A history entry as the phone sees it (no laptop paths)."""
+    return {k: v for k, v in h.items() if k != "path"}
+
+
 def clip_history(limit=60):
     """The laptop's clipboard history (kept by the Clipboard Indicator extension), newest first.
     Read fresh on each request, only when a paired phone asks for it."""
@@ -1016,6 +1024,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_scan(method, dev, api[1])
             if api[:1] == ["speed"]:  # speed test: nothing is saved anywhere
                 return self.api_speed(method, dev, api[1:], query)
+            if method in ("GET", "HEAD") and len(api) == 2 and api[0] == "view":
+                return self.api_view(dev, api[1])
             if method == "POST" and api == ["reveal"]:   # tapped in Recent on the phone: show it on the laptop
                 name = clean_name(self.json_body().get("name"))
                 for folder in (INBOX, SCANS):
@@ -1078,7 +1088,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.clip_image(api[1])
             if method == "GET" and api == ["history"]:
                 with hub.lock:
-                    return self.reply(200, hub.history.get(dev, [])[-HISTORY_KEEP:])
+                    return self.reply(200, [public_entry(h) for h in hub.history.get(dev, [])[-HISTORY_KEEP:]])
             if method == "DELETE" and api == ["history"]:  # clears the list only; files stay where they are
                 with hub.lock:
                     hub.cleared[dev] = hub.history.pop(dev, [])   # kept in memory for Undo
@@ -1308,12 +1318,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, item["text"], "text/plain; charset=utf-8")
         if item["kind"] == "dir":
             return self.send_zip(item["path"], disp, dev, item)
-        path = item["path"]
+        if self.send_path(item["path"], name, disp):
+            self.finished(dev, item)  # the phone now has the last byte
+
+    def send_path(self, path, name, disp):
+        """Serve one file with Range support. True once the last byte went out."""
         try:
             size = os.path.getsize(path)
             f = open(path, "rb")
         except OSError:
-            return self.reply(404, {"error": "file moved"})
+            self.reply(404, {"error": "file moved"})
+            return False
         with f:
             start, end = 0, size - 1
             rng = self.headers.get("Range", "")
@@ -1325,7 +1340,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif b:
                     start, end = max(0, size - int(b)), size - 1
                 if start > end or start >= size:
-                    return self.reply(416, b"", "text/plain", {"Content-Range": f"bytes */{size}"})
+                    self.reply(416, b"", "text/plain", {"Content-Range": f"bytes */{size}"})
+                    return False
                 code = 206
             length = max(0, end - start + 1) if size else 0
             ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
@@ -1336,7 +1352,7 @@ class Handler(BaseHTTPRequestHandler):
             self.headers_common(ctype, length, extra, "private, max-age=0")
             self.end_headers()
             if self.command == "HEAD":
-                return
+                return False
             f.seek(start)
             left = length
             while left > 0:
@@ -1345,13 +1361,22 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(buf)
                 left -= len(buf)
-            if left == 0 and end == size - 1:
-                self.finished(dev, item)  # the phone now has the last byte
+            return left == 0 and end == size - 1
+
+    def api_view(self, dev, hid):
+        """Open something the laptop already sent: streamed again from the original, shown inline
+        (photos, video with seeking, PDFs), because a web app can't open the phone's own copy."""
+        with self.hub.lock:
+            h = next((x for x in self.hub.history.get(dev, []) if x.get("id") == hid), None)
+        if not h or not h.get("path") or not os.path.isfile(h["path"]):
+            return self.reply(404, {"error": "not on the laptop any more"})
+        name = h["name"]
+        self.send_path(h["path"], name, "inline; filename*=UTF-8''" + urllib.parse.quote(name))
 
     def finished(self, dev, item):
         log("delivered", name=item["name"], to=self.hub.devices.get(dev, {}).get("name"))
         self.hub.delivered(dev, item["id"])
-        self.hub.remember(dev, "down", item["kind"], item["name"], item.get("size", 0), item.get("text"))
+        self.hub.remember(dev, "down", item["kind"], item["name"], item.get("size", 0), item.get("text"), item.get("path"))
         self.hub.on_event("delivered", {"name": item["name"], "id": dev})
 
     def send_zip(self, folder, disp, dev, item):

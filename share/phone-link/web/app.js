@@ -133,7 +133,7 @@ function showSaveBar() {
   if (n) $('saveAllText').textContent = `${n === 1 ? 'A file' : n + ' files'} from ${$('laptop').textContent}`;
 }
 $('saveAllBtn').onclick = () => retryWaiting();
-const APP_VERSION = 'q7';
+const APP_VERSION = 'q8';
 async function diag(stage, extra) {   // what the app sees, logged on the laptop (for fixing delivery problems)
   fetch('/api/diag', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.assign({
     v: APP_VERSION, stage, tapped: tapped(), visible: !document.hidden,
@@ -155,7 +155,14 @@ function findable(r, dir, name) {
   r.li.classList.add('tap');
   r.li.onclick = async () => {
     if (waiting.size && [...waiting.values()].some(([, w]) => w === r)) return retryWaiting();
-    if (dir === 'down') { location.href = DOWNLOADS; return; }
+    if (dir === 'down') {
+      // open it from the laptop's original (photos, video, PDF show right away); if that's gone, the Downloads screen
+      if (r.hid) {
+        const head = await fetch(`/api/view/${r.hid}`, { method: 'HEAD' }).catch(() => null);
+        if (head && head.ok) { window.open(`/api/view/${r.hid}`, '_blank'); return; }
+      }
+      location.href = DOWNLOADS; return;
+    }
     const res = await fetch('/api/reveal', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) }).catch(() => null);
     toast(res && res.ok ? 'Shown on the laptop' : res && res.status === 404 ? 'Moved or deleted on the laptop' : "Laptop isn't reachable");
   };
@@ -332,12 +339,14 @@ function histRow(h, append) {
   const r = row({ dir: h.dir, name: link ? (h.text || h.name).replace(/^https?:\/\//, '') : text ? (h.text || h.name).split('\n')[0] : h.name,
     thumb: link ? 'Link' : text ? 'Text' : '',
     sub: (h.size && !text ? size(h.size) + ' · ' : '') + verb + ' · ' + ago(h.t), append, t: h.t });
-  if (!text && !link) findable(r, h.dir, h.name);
+  if (!text && !link) { r.hid = h.id; findable(r, h.dir, h.name); }
   return r;
 }
 function historyLive(h) {
   // rows for transfers that happened on this screen are already there
   if (h.dir === 'up' && (h.kind === 'text' || h.kind === 'link' || (h.kind === 'scan' && jobs.some(j => j.scan)) || jobs.some(j => j.file.name === h.name))) return;
+  const same = h.dir === 'down' && [...rowsIn.values()].find(r => r.fname === h.name && !r.hid);
+  if (same) { same.hid = h.id; return; }   // this screen already shows it: just learn its id for opening
   if (h.dir === 'down' && [...rowsIn.values()].some(r => r.li.querySelector('.name').textContent === h.name)) return;
   histRow(h, false);
 }
