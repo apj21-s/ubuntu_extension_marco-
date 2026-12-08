@@ -7,8 +7,18 @@
 UNIT=stay-awake
 WANTED="$HOME/.local/state/stay-awake-wanted"   # you switched it on by hand
 MARK=/run/user/$(id -u)/stay-awake-by-hotspot   # the hotspot dispatcher switched it on
+gnome_idle_inhibited() {
+    gdbus call --session --dest org.gnome.SessionManager --object-path /org/gnome/SessionManager \
+      --method org.gnome.SessionManager.IsInhibited 8 2>/dev/null | grep -q true
+}
 start() {
-    systemctl --user is-active --quiet "$UNIT" && return 0
+    # unit alive AND GNOME still honours it? done. A GNOME session restart drops the
+    # gnome-session-inhibit lock while the unit stays active, so re-arm in that case.
+    if systemctl --user is-active --quiet "$UNIT"; then
+        gnome_idle_inhibited && return 0
+        systemctl --user stop "$UNIT" 2>/dev/null
+    fi
+    systemctl --user reset-failed "$UNIT" 2>/dev/null
     systemd-run --user --unit="$UNIT" --description="Stay Awake mode" --quiet \
       systemd-inhibit --what=sleep:idle:handle-lid-switch --mode=block \
         --who="Stay Awake" --why="Keeping the laptop (and hotspot) running" \
