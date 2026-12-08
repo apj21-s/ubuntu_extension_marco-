@@ -1,0 +1,35 @@
+/* Smart Eye Breaks: "Blink Blink". Warm dusk, red light, tracked caps. */
+.eb-tag {
+    font-family: "Ubuntu Sans";
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 3.3px;
+    color: rgba(245, 238, 230, 0.7);
+}
+.eb-count {
+    font-family: "Ubuntu Sans";
+    font-size: 40px;
+    font-weight: 200;
+    font-feature-settings: "tnum";
+    color: rgba(245, 238, 230, 0.85);
+}
+.eb-skip { padding: 6px 0; background-color: transparent; }
+.eb-skip-row { spacing: 12px; }
+.eb-key {
+    font-family: "Ubuntu Sans Mono";
+    font-size: 10px;
+    color: rgba(245, 238, 230, 0.5);
+    border: 1px solid rgba(245, 238, 230, 0.3);
+    border-radius: 2px;
+    padding: 1px 5px;
+}
+.eb-skip-text {
+    font-family: "Ubuntu Sans";
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 3px;
+    color: rgba(245, 238, 230, 0.5);
+}
+.eb-skip:hover .eb-skip-text, .eb-skip:focus .eb-skip-text { color: #f5eee6; }
+.eb-skip:hover .eb-key { color: #f5eee6; border-color: rgba(245, 238, 230, 0.6); }
+.eb-skip-line { height: 1px; margin-top: 3px; background-color: #dc143c; }

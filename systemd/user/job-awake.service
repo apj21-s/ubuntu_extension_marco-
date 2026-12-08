@@ -1,0 +1,12 @@
+[Unit]
+Description=Don't sleep mid-job (block suspend while builds, copies, downloads, Claude run)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/.local/bin/job-awake
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

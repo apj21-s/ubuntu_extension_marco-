@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.voice-type" path="/org/gnome/shell/extensions/voice-type/">
+    <key name="hold-to-talk" type="as">
+      <default><![CDATA[['<Super><Alt>v']]]></default>
+      <summary>Hold to dictate; release Super to type the text</summary>
+    </key>
+  </schema>
+</schemalist>

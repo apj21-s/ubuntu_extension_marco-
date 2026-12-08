@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.see-through" path="/org/gnome/shell/extensions/see-through/">
+    <key name="hold-see-through" type="as">
+      <default><![CDATA[['<Super><Alt>x']]]></default>
+      <summary>Hold to make the focused window see-through (release Super to restore)</summary>
+    </key>
+    <key name="toggle-see-through" type="as">
+      <default><![CDATA[['<Super><Shift><Alt>x']]]></default>
+      <summary>Keep the focused window see-through until pressed again</summary>
+    </key>
+    <key name="opacity" type="i">
+      <range min="15" max="90"/>
+      <default>30</default>
+      <summary>Window opacity in percent while see-through</summary>
+    </key>
+  </schema>
+</schemalist>
