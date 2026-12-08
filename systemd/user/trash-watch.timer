@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Trash size check
+
+[Timer]
+OnCalendar=*-*-* 19:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

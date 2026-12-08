@@ -1,0 +1,8 @@
+{
+  "uuid": "see-through@arco",
+  "name": "See-through Window",
+  "description": "Hold Super+Alt+X: the focused window turns see-through and lets clicks pass to what is underneath. Release Super to restore. Super+Shift+Alt+X keeps it see-through until pressed again.",
+  "shell-version": ["50", "51"],
+  "settings-schema": "org.gnome.shell.extensions.see-through",
+  "version": 1
+}

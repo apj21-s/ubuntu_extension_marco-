@@ -1,0 +1,12 @@
+#!/bin/bash
+# Daily check: warn when the Trash grows past a limit. Never deletes anything.
+# Limit in GB: TRASH_LIMIT_GB (default 10).
+limit=${TRASH_LIMIT_GB:-10}
+dir="$HOME/.local/share/Trash"
+kb=$(du -sk "$dir" 2>/dev/null | cut -f1)
+[ -n "$kb" ] || exit 0
+[ "$kb" -lt $(( limit * 1024 * 1024 )) ] && exit 0
+size=$(du -sh "$dir" | cut -f1)
+free=$(df -h --output=avail / | tail -1 | tr -d ' ')
+NOTIFY_URGENT=1 NOTIFY_SECONDS=12 "$HOME/.local/bin/notify" -a "Trash" -i user-trash-full-symbolic \
+  "Trash is holding ${size}" "Over your ${limit}G limit. Disk has ${free} free. Open Files > Trash to review, then Empty."

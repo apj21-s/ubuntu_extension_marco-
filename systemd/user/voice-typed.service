@@ -1,0 +1,13 @@
+[Unit]
+Description=Voice typing speech-to-text (local, faster-whisper)
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service
+
+[Service]
+ExecStart=%h/.local/share/voice-type/venv/bin/python -I %h/.local/share/voice-type/voice_typed.py
+Restart=on-failure
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=graphical-session.target

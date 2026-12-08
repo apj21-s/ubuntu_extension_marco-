@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Client for voice-typed. Usage: voice-type start|stop|cancel|ping
+'stop' prints the recognized text. Used by the voice-type@arco extension."""
+import os
+import socket
+import sys
+
+sock = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"),
+                    "voice-type.sock")
+cmd = sys.argv[1] if len(sys.argv) > 1 else "ping"
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(120)
+try:
+    s.connect(sock)
+except OSError:
+    print("ERR voice-typed is not running (systemctl --user start voice-typed)")
+    sys.exit(1)
+s.sendall(cmd.encode())
+s.shutdown(socket.SHUT_WR)
+out = b""
+while chunk := s.recv(65536):
+    out += chunk
+print(out.decode())

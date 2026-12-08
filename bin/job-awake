@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Don't sleep mid-job.
+
+While a real job is running (Claude Code working, Gradle/compiler builds,
+copies, downloads, installs, git clone/pull, ffmpeg, long Python/Node work, or
+any app that asked GNOME not to suspend), closing the lid or going idle does
+not suspend the laptop. When the jobs finish and the lid is still closed, the
+laptop suspends as it normally would.
+
+Safety: releases early if on battery below LOW_BATTERY %, or after MAX_HOLD.
+Runs as the systemd user service job-awake.service.
+Usage: job-awake            run the daemon
+       job-awake status     print what it is waiting for right now
+"""
+import glob
+import os
+import signal
+import subprocess
+import sys
+import time
+
+POLL = 5                 # seconds between checks
+IDLE_GRACE = 30          # jobs must be gone this long before releasing
+MIN_AGE = 5              # ignore processes younger than this (quick commands)
+LOW_BATTERY = 10         # % on battery: stop holding
+MAX_HOLD = 3 * 3600      # never hold longer than this in one go
+REASON = "Job running (job-awake)"
+HZ = os.sysconf("SC_CLK_TCK")
+
+# Processes that are a job just by existing (after MIN_AGE seconds).
+JOB_PROCS = {
+    "cp": "copying files", "mv": "moving files", "rsync": "rsync",
+    "dd": "dd", "scp": "scp transfer", "sftp": "sftp transfer",
+    "wget": "download", "curl": "download", "aria2c": "download",
+    "yt-dlp": "yt-dlp download", "ffmpeg": "ffmpeg", "tar": "archive",
+    "zip": "archive", "unzip": "archive", "7z": "archive", "7za": "archive",
+    "xz": "compression", "zstd": "compression", "gzip": "compression",
+    "apt": "apt", "apt-get": "apt", "dpkg": "package install",
+    "pip": "pip install", "pip3": "pip install", "npm": "npm",
+    "pnpm": "pnpm", "yarn": "yarn", "cargo": "cargo build", "make": "make",
+    "ninja": "build", "cmake": "cmake", "cc1": "C compile",
+    "cc1plus": "C++ compile", "rustc": "Rust compile", "fastboot": "fastboot",
+}
+# Processes that are a job only while busy: name -> (label, min CPU %).
+CPU_PROCS = {"claude": ("Claude Code", 2), "java": ("Gradle / Java", 10),
+             "python3": ("Python job", 40), "python": ("Python job", 40),
+             "node": ("Node job", 40)}
+PARTIAL_DL = ("*.crdownload", "*.part", "*.download", "*.partial")
+
+
+def read(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def notify(title, body, urgent=False):
+    tool = os.path.expanduser("~/.local/bin/notify")
+    env = {**os.environ, "NOTIFY_URGENT": "1" if urgent else "0"}
+    cmd = [tool if os.access(tool, os.X_OK) else "notify-send",
+           "-a", "Don't sleep mid-job", "-i", "system-suspend", title, body]
+    subprocess.run(cmd, env=env, capture_output=True)
+
+
+class Scanner:
+    def __init__(self):
+        self.ticks = {}  # pid -> cpu ticks at last poll
+
+    def procs(self):
+        uid = os.getuid()
+        boot = time.time() - float(read("/proc/uptime", "0 0").split()[0])
+        jobs, new_ticks = set(), {}
+        for d in glob.glob("/proc/[0-9]*"):
+            try:
+                if os.stat(d).st_uid != uid:
+                    continue
+                stat = read(d + "/stat")
+                comm = stat[stat.index("(") + 1:stat.rindex(")")]
+                f = stat[stat.rindex(")") + 2:].split()
+                pid = int(d[6:])
+                age = time.time() - (boot + int(f[19]) / HZ)
+                ticks = int(f[11]) + int(f[12])
+            except (OSError, ValueError, IndexError):
+                continue
+            if age < MIN_AGE:
+                continue
+            args = read(d + "/cmdline").replace("\0", " ")
+            if comm in JOB_PROCS:
+                jobs.add(JOB_PROCS[comm])
+            elif comm == "adb" and "server" not in args and len(args.split()) > 1:
+                jobs.add("adb transfer")
+            elif comm == "git" and any(w in args.split()[1:3] for w in
+                                       ("clone", "fetch", "pull", "push", "lfs")):
+                jobs.add("git " + args.split()[1])
+            elif comm in CPU_PROCS:
+                new_ticks[pid] = ticks
+                prev = self.ticks.get(pid)
+                if prev is not None:
+                    pct = (ticks - prev) / HZ / POLL * 100
+                    label, need = CPU_PROCS[comm]
+                    if comm == "java" and "Gradle" not in args and "kotlin" not in args.lower():
+                        label = "Java job"
+                    if pct >= need:
+                        jobs.add(label)
+        self.ticks = new_ticks
+        return jobs
+
+    @staticmethod
+    def downloads():
+        now = time.time()
+        for pat in PARTIAL_DL:
+            for f in glob.glob(os.path.expanduser("~/Downloads/" + pat)):
+                try:
+                    if now - os.path.getmtime(f) < 60:
+                        return {"browser download"}
+                except OSError:
+                    pass
+        return set()
+
+    @staticmethod
+    def app_inhibitors():
+        """Apps (e.g. Files copying) that asked GNOME not to suspend."""
+        out = set()
+        r = subprocess.run(
+            ["gdbus", "call", "--session", "--dest", "org.gnome.SessionManager",
+             "--object-path", "/org/gnome/SessionManager",
+             "--method", "org.gnome.SessionManager.GetInhibitors"],
+            capture_output=True, text=True)
+        for path in r.stdout.split("'")[1::2]:
+            if not path.startswith("/org/gnome/SessionManager/Inhibitor"):
+                continue
+            q = lambda m: subprocess.run(
+                ["gdbus", "call", "--session", "--dest", "org.gnome.SessionManager",
+                 "--object-path", path, "--method",
+                 "org.gnome.SessionManager.Inhibitor." + m],
+                capture_output=True, text=True).stdout
+            try:
+                flags = int(q("GetFlags").split()[1].rstrip(",)"))
+            except (IndexError, ValueError):
+                continue
+            reason = q("GetReason")
+            if flags & 4 and REASON not in reason and "Stay Awake" not in reason:
+                app = q("GetAppId").split("'")[1:2]
+                out.add(app[0] if app and app[0] else "an app")
+        return out
+
+    def scan(self):
+        return self.procs() | self.downloads() | self.app_inhibitors()
+
+
+STATE = f"/run/user/{os.getuid()}/job-awake.state"
+
+
+def write_state(jobs, holding):
+    """Line 1: holding 0/1, line 2: jobs. Read by eye-break@arco."""
+    try:
+        tmp = STATE + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(f"{int(holding)}\n{', '.join(sorted(jobs))}\n")
+        os.replace(tmp, STATE)
+    except OSError:
+        pass
+
+
+def lid_closed():
+    return any("closed" in read(f) for f in glob.glob("/proc/acpi/button/lid/*/state"))
+
+
+def external_display():
+    for f in glob.glob("/sys/class/drm/card*-*/status"):
+        if "eDP" not in f and read(f).strip() == "connected":
+            return True
+    return False
+
+
+def battery():
+    """(percent, on_battery) or (None, False) if no battery."""
+    for b in glob.glob("/sys/class/power_supply/BAT*"):
+        try:
+            return int(read(b + "/capacity")), read(b + "/status").strip() == "Discharging"
+        except ValueError:
+            pass
+    return None, False
+
+
+class Hold:
+    def __init__(self):
+        self.proc = None
+        self.since = 0
+
+    def on(self, why):
+        if self.proc and self.proc.poll() is None:
+            return
+        self.proc = subprocess.Popen(
+            ["systemd-inhibit", "--what=sleep:idle:handle-lid-switch", "--mode=block",
+             "--who=Don't sleep mid-job", "--why=" + why,
+             "gnome-session-inhibit", "--inhibit", "suspend:idle",
+             "--reason", REASON, "--inhibit-only"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.since = time.time()
+
+    def off(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+
+    @property
+    def active(self):
+        return self.proc is not None and self.proc.poll() is None
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "status":
+        s = Scanner()
+        s.scan()
+        time.sleep(POLL)
+        jobs = s.scan()
+        print("Waiting for: " + ", ".join(sorted(jobs)) if jobs else "No jobs running")
+        return
+
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))  # run finally: release hold
+    scanner, hold = Scanner(), Hold()
+    last_busy, told_lid, blocked = 0, False, False
+    try:
+        while True:
+            jobs = scanner.scan()
+            now = time.time()
+            pct, on_bat = battery()
+            low = on_bat and pct is not None and pct < LOW_BATTERY
+            if jobs:
+                last_busy = now
+            busy = bool(jobs) or now - last_busy < IDLE_GRACE
+
+            if busy and not low and not blocked:
+                if not hold.active:
+                    hold.on(", ".join(sorted(jobs)) or "finishing up")
+                if now - hold.since > MAX_HOLD:
+                    blocked = True
+                    notify("Sleep allowed again", "Held for 3 hours, letting the laptop sleep.")
+                elif lid_closed() and not told_lid:
+                    told_lid = True
+                    notify("Staying awake with lid closed",
+                           "Waiting for: " + (", ".join(sorted(jobs)) or "jobs to finish"))
+            else:
+                was = hold.active
+                hold.off()
+                if was and low:
+                    notify("Battery low", f"{pct}% left, letting the laptop sleep.", urgent=True)
+                if was and lid_closed() and not external_display():
+                    # Lid was closed during the job: do the suspend it skipped.
+                    time.sleep(2)
+                    if lid_closed():
+                        subprocess.run(["systemctl", "suspend"], capture_output=True)
+                if not busy:
+                    blocked = False
+            if not lid_closed():
+                told_lid = False
+            write_state(jobs, hold.active)
+            time.sleep(POLL)
+    finally:
+        hold.off()
+
+
+if __name__ == "__main__":
+    main()
