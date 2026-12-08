@@ -16,7 +16,7 @@ blocks) is always installed. Settings for extensions you skip stay harmlessly un
 
 | Owner | Features |
 |---|---|
-| arco | 46 features, 18 third-party extensions, 10 system steps |
+| arco | 53 features, 18 third-party extensions, 10 system steps |
 | sagar | 16 features, 1 third-party extensions, 6 system steps |
 
 ## arco
@@ -31,6 +31,7 @@ blocks) is always installed. Settings for extensions you skip stay harmlessly un
 | **dot-badges** | Shows a small red dot instead of a number when an app in the dock has notifications (Android style). | `extensions/custom/dot-badges@arco` |
 | **dropline** | Cards for Dropline (pair requests, phone connected, files received) and the laptop side of clipboard sync. The Dropline service is ~/.local/bin/phone-link. | `extensions/custom/dropline@arco` |
 | **dust-delete** | When you move a file to the Trash from Files, it crumbles into dust and drifts away, like deleting a message in Telegram. | `extensions/custom/dust-delete@arco` |
+| **eye-break** | Every 20 minutes of screen use, a 20 second 'Blink Blink' scene plays: two cartoon eyes remind you to blink, look 20 feet away and follow a light. Esc or SKIP ends it. Waits during full screen, video and calls, and briefly while a job is running. | `extensions/custom/eye-break@arco` |
 | **file-finder** | File Finder - one box for files, apps and commands (Super+F) | `bin/file-finder`<br>`autostart/file-finder.desktop` |
 | **finder-timer** | Shows File Finder timers (> timer 25) as a countdown in the top bar, next to the clock. Click it to see or cancel them. Rings with a notification and sound when one ends, even after a logout. | `extensions/custom/finder-timer@arco` |
 | **fix-audio** | Fix sound when it stops working (e.g. "Dummy Output") | `bin/fix-audio`<br>`applications/fix-audio.desktop`<br>`systemd/user/fix-audio-login.service` |
@@ -39,10 +40,12 @@ blocks) is always installed. Settings for extensions you skip stay harmlessly un
 | **hotspot-band** | Hotspot radio band: hotspot-band fast / range / status | `bin/hotspot-band` |
 | **hotspot-devices** | Android-style Hotspot tile in Quick Settings: turn the hotspot on/off, Stay awake switch, see connected devices, kick or block them, and unblock or forget them later. Uses /usr/local/sbin/hotspot-guard. | `extensions/custom/hotspot-devices@arco`<br>`bin/hotspot-devices` |
 | **hotspot-guard** | Let @USER@ see hotspot devices and block / kick / unblock / untrust them without a password | `system/sudoers/hotspot-guard` |
+| **job-awake** | Don't sleep mid-job | `bin/job-awake`<br>`systemd/user/job-awake.service` |
 | **login-sound** | Soft startup sound (I Found You theme) | `autostart/login-sound.desktop` |
 | **notify** | Android-style notification: pops up, hides by itself after a few seconds, | `bin/notify` |
 | **ocr-copy** | Drag over any area of the screen; the text in it is copied to the clipboard | `bin/ocr-copy` |
 | **organize-downloads** | Sort files in ~/Downloads into folders. Usage: organize-downloads [--dry-run] | `bin/organize-downloads`<br>`systemd/user/organize-downloads.path`<br>`systemd/user/organize-downloads.service`<br>`systemd/user/organize-downloads.timer` |
+| **phone-cast** | Phone Cast - your phone's screen in a laptop window (scrcpy over Wi-Fi), with its sound, and the | `bin/phone-cast`<br>`applications/phone-cast.desktop` |
 | **phone-drop** | Phone Drop - send files to your phone, or get files from it, by scanning a QR code | `bin/phone-drop`<br>`config/nautilus-scripts/Send to phone` |
 | **phone-drop-toggle** | Phone Drop quick settings tile: phone-drop-toggle on / off / status | `bin/phone-drop-toggle` |
 | **phone-float** | While you drag a file or text from any app, a phone floats in at the right edge; drop on it to send it to your phone with Phone Drop. Runs ~/.local/bin/phone-float. | `extensions/custom/phone-float@arco`<br>`bin/phone-float` |
@@ -61,9 +64,13 @@ blocks) is always installed. Settings for extensions you skip stay harmlessly un
 | **restore-session** | Reopen the apps, folders and terminal tabs from before the restart | `applications/restore-session.desktop` |
 | **screen-area** | Opens GNOME's screenshot picker; prints the saved file path (empty if cancelled) | `bin/screen-area` |
 | **screenshot-card** | After a screenshot, a thumbnail card slides into the bottom-right corner with Save / Open / Copy / Delete. Screenshots are only kept in ~/Pictures/Screenshots if you press Save (the image stays in the clipboard either way). | `extensions/custom/screenshot-card@arco` |
+| **see-through** | Hold Super+Alt+X: the focused window turns see-through and lets clicks pass to what is underneath. Release Super to restore. Super+Shift+Alt+X keeps it see-through until pressed again. | `extensions/custom/see-through@arco` |
 | **session-keeper** | Save open apps, folders and terminal tabs; reopen them after a restart | `bin/session-keeper`<br>`systemd/user/session-keeper-restore.service`<br>`systemd/user/session-keeper-save.service`<br>`systemd/user/session-keeper-save.timer` |
 | **stay-awake** | Stay Awake mode: stops the laptop from sleeping (idle timer or lid close) | `bin/stay-awake`<br>`systemd/user/stay-awake-restore.service` |
 | **terminal-copy-on-select** | Selecting text in a terminal copies it to the clipboard automatically (Ctrl+V / Ctrl+Shift+V to paste). | `extensions/custom/terminal-copy-on-select@arco` |
+| **trash-watch** | Daily check: warn when the Trash grows past a limit. Never deletes anything | `bin/trash-watch`<br>`systemd/user/trash-watch.service`<br>`systemd/user/trash-watch.timer` |
+| **voice-type** | Hold Super+Alt+V and speak; release Super and the text is typed into the focused app. Speech recognition runs locally (voice-typed service). | `extensions/custom/voice-type@arco`<br>`bin/voice-type` |
+| **voice-typed** | Voice typing speech-to-text (local, faster-whisper) | `systemd/user/voice-typed.service` |
 | **vpn** | VPN quick switch: vpn college / proton / off / next / status | `bin/vpn` |
 | **wallpaper-mood** | Recolours the desktop's custom extensions (badges, click ripple, charging ring, hotspot and screenshot cards, drag bar) to the wallpaper's accent colour, live. The colours come from ~/.local/bin/wallpaper-mood. | `extensions/custom/wallpaper-mood@arco`<br>`bin/wallpaper-mood` |
 | **weekly-tidy** | Weekly personal tidy + short report (runs as you, after the system tidy) | `bin/weekly-tidy`<br>`systemd/user/weekly-tidy.service`<br>`systemd/user/weekly-tidy.timer` |

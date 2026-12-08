@@ -24,6 +24,7 @@ arco	extension	extensions/custom/dropline@arco	dropline
 arco	extension	extensions/custom/dust-delete@arco	dust-delete
 arco	third-party	extensions/third-party/dynamic-music-pill@andbal	dynamic-music-pill
 arco	third-party	extensions/third-party/emoji-copy@felipeftn	emoji-copy
+arco	extension	extensions/custom/eye-break@arco	eye-break
 arco	script	bin/file-finder	file-finder
 arco	startup	autostart/file-finder.desktop	file-finder
 arco	extension	extensions/custom/finder-timer@arco	finder-timer
@@ -37,6 +38,8 @@ arco	script	bin/hotspot-band	hotspot-band
 arco	extension	extensions/custom/hotspot-devices@arco	hotspot-devices
 arco	script	bin/hotspot-devices	hotspot-devices
 arco	sudo-rule	system/sudoers/hotspot-guard	hotspot-guard
+arco	script	bin/job-awake	job-awake
+arco	service	systemd/user/job-awake.service	job-awake
 arco	third-party	extensions/third-party/just-perfection-desktop@just-perfection	just-perfection-desktop
 arco	startup	autostart/login-sound.desktop	login-sound
 arco	third-party	extensions/third-party/mediacontrols@cliffniff.github.com	mediacontrols
@@ -47,6 +50,8 @@ arco	script	bin/organize-downloads	organize-downloads
 arco	service	systemd/user/organize-downloads.path	organize-downloads
 arco	service	systemd/user/organize-downloads.service	organize-downloads
 arco	service	systemd/user/organize-downloads.timer	organize-downloads
+arco	launcher	applications/phone-cast.desktop	phone-cast
+arco	script	bin/phone-cast	phone-cast
 arco	files-menu	config/nautilus-scripts/Send to phone	phone-drop
 arco	script	bin/phone-drop	phone-drop
 arco	script	bin/phone-drop-toggle	phone-drop-toggle
@@ -81,6 +86,7 @@ arco	launcher	applications/restore-session.desktop	restore-session
 arco	third-party	extensions/third-party/rounded-window-corners@fxgn	rounded-window-corners
 arco	script	bin/screen-area	screen-area
 arco	extension	extensions/custom/screenshot-card@arco	screenshot-card
+arco	extension	extensions/custom/see-through@arco	see-through
 arco	script	bin/session-keeper	session-keeper
 arco	service	systemd/user/session-keeper-restore.service	session-keeper
 arco	service	systemd/user/session-keeper-save.service	session-keeper
@@ -98,7 +104,13 @@ arco	system-step	Rounded blur library (for the music pill's blur)	system
 arco	system-step	Weekly system tidy (Sundays)	system
 arco	system-step	kdump off (frees 320-512 MB of RAM reserved for crash dumps)	system
 arco	extension	extensions/custom/terminal-copy-on-select@arco	terminal-copy-on-select
+arco	script	bin/trash-watch	trash-watch
+arco	service	systemd/user/trash-watch.service	trash-watch
+arco	service	systemd/user/trash-watch.timer	trash-watch
 arco	third-party	extensions/third-party/user-theme@gnome-shell-extensions.gcampax.github.com	user-theme
+arco	extension	extensions/custom/voice-type@arco	voice-type
+arco	script	bin/voice-type	voice-type
+arco	service	systemd/user/voice-typed.service	voice-typed
 arco	script	bin/vpn	vpn
 arco	third-party	extensions/third-party/wack-lockscreen-clock@rinzler69-wastaken.github.com	wack-lockscreen-clock
 arco	extension	extensions/custom/wallpaper-mood@arco	wallpaper-mood

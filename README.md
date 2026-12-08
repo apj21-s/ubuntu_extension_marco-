@@ -52,6 +52,15 @@ Things you add yourself (deliberately not in the repo):
 
 ## What's inside
 
+### Cast phone screen
+
+`phone-cast` (app grid: **Cast phone screen**) mirrors the phone in a laptop window with its sound, and the laptop's mouse and keyboard control it (scrcpy over Android's Wireless debugging; nothing installed on the phone). Works with the phone on the laptop's hotspot or on the same Wi-Fi.
+
+- Once: on the phone, Developer options › Wireless debugging › **Pair device with pairing code**; type the address and code into the laptop window.
+- Then: keep Wireless debugging on (Android switches it off when the phone changes network or restarts; its Quick Settings tile, under Developer options › Quick settings developer tiles, turns it back on in one tap) and open **Cast phone screen**. The laptop remembers the phone's address (Dropline also reports it) and finds the debugging port by itself in about 3 seconds.
+- **Quick Settings tile "Cast phone"**: tap to start or stop; its menu lists the shortcuts (Alt+O phone screen off while casting continues, Alt+H Home, Alt+B Back, ...). Shortcuts use Alt because GNOME already uses Super+O, Super+H, Super+S (the power button would lock it, and Android stops capture when locked); the phone's screen timeout is raised while casting and restored when the window closes.
+- Some banking apps refuse to run while Wireless debugging is on; switch it off before paying.
+
 ### Dropline without a phone certificate
 
 Banking/UPI apps (BHIM and others) refuse to run while any user-installed certificate is on the phone, so Dropline uses a normal, publicly trusted certificate for a free name instead. One-time setup on each laptop:

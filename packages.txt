@@ -84,3 +84,5 @@ fd-find
 gnome-sushi
 ffmpeg
 plymouth
+scrcpy
+adb

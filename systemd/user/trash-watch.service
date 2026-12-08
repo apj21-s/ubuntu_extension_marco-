@@ -1,0 +1,6 @@
+[Unit]
+Description=Warn when Trash is over its size limit
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/trash-watch

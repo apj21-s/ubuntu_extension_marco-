@@ -8,6 +8,7 @@ const IMG = /\.(jpe?g|png|gif|webp|heic|avif|bmp)$/i;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const UP = '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
 const DOWN = '<svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg>';
+const CROSS = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
 let CHUNK = 8 * 1024 * 1024;
 if (sessionStorage.getItem('splashed')) $('splash').classList.add('skip');
@@ -43,7 +44,7 @@ function row({ dir, name, sub, thumb, append, t }) {
   const li = document.createElement('li');
   li.className = 'item ' + dir;
   li.innerHTML = `<div class="thumb">${thumb || esc(ext(name))}<span class="dir">${dir === 'up' ? UP : DOWN}</span></div>
-    <div class="info"><div class="name">${esc(name)}</div><div class="sub">${esc(sub)}</div><div class="bar2" hidden><i></i></div></div>`;
+    <div class="info"><div class="name">${esc(name)}</div><div class="sub">${esc(sub)}</div><div class="prog" hidden><div class="bar2"><i></i></div><b class="pct">0%</b></div></div>`;
   if (append) $('list').append(li);
   else {
     const first = $('list').querySelector('.day');
@@ -55,7 +56,29 @@ function row({ dir, name, sub, thumb, append, t }) {
   return {
     li,
     sub: (t, err) => { const s = li.querySelector('.sub'); s.textContent = t; s.classList.toggle('err', !!err); },
-    bar: p => { const b = li.querySelector('.bar2'); b.hidden = p === null; if (p !== null) b.firstElementChild.style.width = p + '%'; },
+    bar: p => {
+      const g = li.querySelector('.prog'); g.hidden = p === null;
+      if (p === null) return;
+      g.querySelector('.bar2 i').style.width = p.toFixed(1) + '%';
+      g.querySelector('.pct').textContent = Math.floor(p) + '%';
+    },
+    // "1.2 GB of 6.9 GB · 24 MB/s" + bar; speed smoothed over the last few seconds
+    progress(done, total) {
+      const t = performance.now(), sp = this.sp || (this.sp = []);
+      sp.push([t, done]); while (sp.length > 2 && t - sp[0][0] > 4000) sp.shift();
+      const dt = (t - sp[0][0]) / 1000, rate = dt > 0.8 ? (done - sp[0][1]) / dt : 0;
+      const p = total ? Math.min(done >= total ? 100 : 99.9, 100 * done / total) : 100;
+      this.bar(p);
+      this.sub(`${size(done)} of ${size(total)}` + (rate > 0 && done < total ? ` · ${size(rate)}/s` : ''));
+      this.moved = Date.now();
+    },
+    // the round cross on a transfer still running; fn null takes it away
+    cancelable(fn) {
+      let b = li.querySelector('.x');
+      if (!fn) { if (b) b.remove(); return; }
+      if (!b) { b = document.createElement('button'); b.className = 'x'; b.setAttribute('aria-label', 'Cancel'); b.innerHTML = CROSS; li.append(b); }
+      b.onclick = e => { e.stopPropagation(); fn(); };
+    },
   };
 }
 
@@ -85,6 +108,10 @@ function connect() {
   es.addEventListener('history', e => historyLive(JSON.parse(e.data)));
 
   es.addEventListener('out', e => inbound(JSON.parse(e.data)));
+  es.addEventListener('progress', e => {
+    const d = JSON.parse(e.data), r = rowsIn.get(d.id);
+    if (r && !r.done && !r.text) r.progress(d.sent, d.size);
+  });
   es.onerror = () => setLinked(false); // EventSource reconnects by itself
 }
 
@@ -93,7 +120,7 @@ const started = new Set();   // in memory only: after a reload, anything still q
 const rowsIn = new Map();
 function inbound(items) {
   const ids = new Set(items.map(i => i.id));
-  for (const [id, r] of rowsIn) if (!ids.has(id) && !r.done) { r.done = true; r.bar(null); if (!r.text) r.sub(r.size + ' · Saved to Downloads'); if (waiting.delete(id)) showSaveBar(); }
+  for (const [id, r] of rowsIn) if (!ids.has(id) && !r.done) { r.done = true; r.cancelable(null); r.bar(null); if (!r.text) { r.sub(r.size + ' · Saved to Downloads'); findable(r, 'down', r.fname); } if (waiting.delete(id)) showSaveBar(); }
   for (const it of items) {
     if (rowsIn.has(it.id)) continue;
     if (it.kind === 'text') {
@@ -109,8 +136,9 @@ function inbound(items) {
       continue;
     }
     const r = row({ dir: 'down', name: it.name, sub: size(it.size) + ' · Downloading' });
-    r.size = size(it.size);
+    r.size = size(it.size); r.fname = it.name;
     rowsIn.set(it.id, r);
+    r.cancelable(() => cancelDown(it, r));
     if (!started.has(it.id)) {
       started.add(it.id);
       receive(it, r);
@@ -133,7 +161,7 @@ function showSaveBar() {
   if (n) $('saveAllText').textContent = `${n === 1 ? 'A file' : n + ' files'} from ${$('laptop').textContent}`;
 }
 $('saveAllBtn').onclick = () => retryWaiting();
-const APP_VERSION = 'q7';
+const APP_VERSION = 'q10';
 async function diag(stage, extra) {   // what the app sees, logged on the laptop (for fixing delivery problems)
   fetch('/api/diag', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.assign({
     v: APP_VERSION, stage, tapped: tapped(), visible: !document.hidden,
@@ -143,10 +171,43 @@ async function receive(it, r) {
   if (!r.li.isConnected || r.done) return;
   if (!tapped()) return needTap(it, r, 'Waiting for one tap');   // Chrome ignores downloads before the first tap
   const a = document.createElement('a'); a.href = `/api/f/${it.id}`; a.download = it.name; a.click();
-  r.sub(size(it.size) + ' · Saving to Downloads');
+  r.sub(size(it.size) + ' · Saving to Downloads'); r.bar(0);
   // the laptop drops the item from the queue once the last byte went out; if that never happens,
-  // Chrome blocked or lost it: ask for a tap instead of showing "Downloading" forever
-  setTimeout(() => { if (!r.done && rowsIn.get(it.id) === r && !waiting.has(it.id)) needTap(it, r, 'Didn\'t save · tap Save all'); }, 20000 + it.size / 2e6 * 1000);
+  // Chrome blocked or lost it: ask for a tap instead of showing "Downloading" forever.
+  // While bytes keep arriving (progress events) it is clearly saving, so keep waiting.
+  const check = () => {
+    if (r.done || rowsIn.get(it.id) !== r || waiting.has(it.id)) return;
+    if (r.moved && Date.now() - r.moved < 30000) return setTimeout(check, 10000);
+    needTap(it, r, 'Didn\'t save · tap Save all');
+  };
+  setTimeout(check, 20000 + (r.moved ? 0 : it.size / 2e6 * 1000));
+}
+// cancel: the laptop drops it from the queue and cuts the stream, so Chrome marks that download failed
+async function cancelDown(it, r) {
+  r.done = true; r.cancelable(null); r.bar(null); r.li.onclick = null;
+  r.sub(size(it.size) + ' · Cancelled');
+  if (waiting.delete(it.id)) showSaveBar();
+  const res = await fetch(`/api/f/${it.id}/cancel`, { method: 'POST' }).catch(() => null);
+  if (!res || !res.ok) r.sub("Couldn't cancel · laptop not reachable", true);
+}
+// ---------- tap a finished item in Recent to find it ----------
+// sent from the phone -> the laptop's Files opens with it selected; received -> the phone's Downloads screen
+const DOWNLOADS = 'intent:#Intent;action=android.intent.action.VIEW_DOWNLOADS;end';
+function findable(r, dir, name) {
+  r.li.classList.add('tap');
+  r.li.onclick = async () => {
+    if (waiting.size && [...waiting.values()].some(([, w]) => w === r)) return retryWaiting();
+    if (dir === 'down') {
+      // open it from the laptop's original (photos, video, PDF show right away); if that's gone, the Downloads screen
+      if (r.hid) {
+        const head = await fetch(`/api/view/${r.hid}`, { method: 'HEAD' }).catch(() => null);
+        if (head && head.ok) { window.open(`/api/view/${r.hid}`, '_blank'); return; }
+      }
+      location.href = DOWNLOADS; return;
+    }
+    const res = await fetch('/api/reveal', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) }).catch(() => null);
+    toast(res && res.ok ? 'Shown on the laptop' : res && res.status === 404 ? 'Moved or deleted on the laptop' : "Laptop isn't reachable");
+  };
 }
 function retryWaiting() {
   const items = [...waiting.values()]; waiting.clear(); showSaveBar();
@@ -163,26 +224,28 @@ function overall() {
 }
 function addJob(file, onDone, scan) {
   const thumb = IMG.test(file.name) || file.type.startsWith('image/') ? `<img src="${URL.createObjectURL(file)}" alt="">` : '';
-  const job = { file, scan: !!scan, r: row({ dir: 'up', name: scan ? 'Scan' : file.name, sub: size(file.size) + ' · Waiting', thumb }), sent: 0, parts: {}, finished: false, onDone };
+  const job = { file, scan: !!scan, r: row({ dir: 'up', name: scan ? 'Scan' : file.name, sub: size(file.size) + ' · Waiting', thumb }), sent: 0, parts: {}, finished: false, onDone, xhrs: new Set() };
   jobs.push(job);
+  job.r.cancelable(() => cancelUp(job));
   run(job);
 }
 function put(job, idx) {
   return new Promise((ok, bad) => {
     const blob = job.file.slice(idx * CHUNK, Math.min(job.file.size, (idx + 1) * CHUNK));
     const x = new XMLHttpRequest();
+    job.xhrs.add(x); x.onloadend = () => job.xhrs.delete(x);
     x.open('PUT', `/api/up/${job.id}/${idx}`);
     x.upload.onprogress = e => { job.parts[idx] = e.loaded; show(job); };
     x.onload = () => x.status === 200 ? (job.parts[idx] = blob.size, show(job), ok()) : bad(new Error(x.status));
     x.onerror = () => bad(new Error('net'));
+    x.onabort = () => bad(new Error('cancelled'));
     x.send(blob);
   });
 }
 function show(job) {
+  if (job.cancelled) return;
   job.sent = Object.values(job.parts).reduce((a, b) => a + b, 0);
-  const p = job.file.size ? 100 * job.sent / job.file.size : 100;
-  job.r.bar(p);
-  job.r.sub(`${size(job.sent)} of ${size(job.file.size)}`);
+  job.r.progress(job.sent, job.file.size);
   overall();
 }
 // How many 8 MB pieces are in flight at once. Shared by all transfers and remembered between them:
@@ -202,7 +265,7 @@ async function pump(job, todo) {
   let active = 0, failed = null;
   await new Promise(done => {
     const next = () => {
-      if (failed) return active || done();
+      if (failed || job.cancelled) return active || done();
       if (!todo.length && !active) return done();
       while (active < tune.lanes && todo.length) {
         const i = todo.shift();
@@ -221,32 +284,47 @@ async function run(job) {
       if (!job.id) {
         const r = await fetch('/api/up', { method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ name: job.file.name, size: job.file.size, mtime: job.file.lastModified, scan: job.scan }) });
-        if (r.status === 507) { job.finished = true; job.r.bar(null); job.r.sub('Laptop storage is full', true); return overall(); }
+        if (r.status === 507) { job.finished = true; job.r.cancelable(null); job.r.bar(null); job.r.sub('Laptop storage is full', true); return overall(); }
         if (!r.ok) throw new Error(r.status);
         const j = await r.json(); job.id = j.id; job.total = j.total;
+        if (job.cancelled) return dropUp(job);   // cancelled before the laptop answered
       }
       const have = new Set((await (await fetch(`/api/up/${job.id}`)).json()).have);   // resume: skip what already arrived
       for (const i of have) job.parts[i] = Math.min(CHUNK, job.file.size - i * CHUNK);
       show(job);
       const todo = [...Array(job.total).keys()].filter(i => !have.has(i));
       await pump(job, todo);
+      if (job.cancelled) return;
+      job.r.cancelable(null);   // every byte is there: from here it is just saving
       const f = await fetch(`/api/up/${job.id}/finish`, { method: 'POST' });
       if (!f.ok) throw new Error(f.status);
       let info = {};
       try { info = await f.json(); } catch (e) {}
       job.finished = true; job.r.bar(null);
       if (job.scan) { job.r.sub('Adjust the corners…'); review(job, info); }
-      else job.r.sub(size(job.file.size) + ' · Sent');
+      else { job.r.sub(size(job.file.size) + ' · Sent'); findable(job.r, 'up', info.saved || job.file.name); }
       overall();
       if (job.onDone) job.onDone();
       if (!job.scan && !jobs.some(j => !j.finished)) toast(jobs.length > 1 ? 'All sent' : 'Sent to laptop');
       return;
     } catch (e) {
+      if (job.cancelled) return;
       job.r.sub('Waiting for laptop…');
       await sleep(Math.min(15000, 1000 * 2 ** Math.min(attempt, 4)));
     }
   }
 }
+// cancel: stop every piece in flight and have the laptop delete what it got so far
+function cancelUp(job) {
+  if (job.finished) return;
+  job.cancelled = job.finished = true;
+  for (const x of job.xhrs) x.abort();
+  job.r.cancelable(null); job.r.bar(null); job.r.sub(size(job.file.size) + ' · Cancelled');
+  overall();
+  if (job.id) dropUp(job);
+  if (job.onDone) job.onDone();   // a parked share is let go too
+}
+function dropUp(job) { return fetch(`/api/up/${job.id}`, { method: 'DELETE' }).catch(() => {}); }
 for (const id of ['pickMedia', 'pickFile']) $(id).onchange = e => { [...e.target.files].forEach(f => addJob(f)); e.target.value = ''; };
 // Scan: the camera opens straight away; the laptop cleans the page up and opens it on screen
 $('pickScan').onchange = e => {
@@ -317,13 +395,17 @@ async function history() {
 function histRow(h, append) {
   const text = h.kind === 'text', link = h.kind === 'link', scanned = h.kind === 'scan';
   const verb = scanned ? 'Scan · Opened on laptop' : link ? 'Link · Opened on laptop' : h.dir === 'up' ? (text ? 'Copied on laptop' : 'Sent') : (text ? 'From laptop' : 'Saved to Downloads');
-  return row({ dir: h.dir, name: link ? (h.text || h.name).replace(/^https?:\/\//, '') : text ? (h.text || h.name).split('\n')[0] : h.name,
+  const r = row({ dir: h.dir, name: link ? (h.text || h.name).replace(/^https?:\/\//, '') : text ? (h.text || h.name).split('\n')[0] : h.name,
     thumb: link ? 'Link' : text ? 'Text' : '',
     sub: (h.size && !text ? size(h.size) + ' · ' : '') + verb + ' · ' + ago(h.t), append, t: h.t });
+  if (!text && !link) { r.hid = h.id; findable(r, h.dir, h.name); }
+  return r;
 }
 function historyLive(h) {
   // rows for transfers that happened on this screen are already there
   if (h.dir === 'up' && (h.kind === 'text' || h.kind === 'link' || (h.kind === 'scan' && jobs.some(j => j.scan)) || jobs.some(j => j.file.name === h.name))) return;
+  const same = h.dir === 'down' && [...rowsIn.values()].find(r => r.fname === h.name && !r.hid);
+  if (same) { same.hid = h.id; return; }   // this screen already shows it: just learn its id for opening
   if (h.dir === 'down' && [...rowsIn.values()].some(r => r.li.querySelector('.name').textContent === h.name)) return;
   histRow(h, false);
 }
@@ -450,7 +532,8 @@ async function saveScan(next) {
     body: JSON.stringify({ corners: full ? null : cur.corners, mode: cur.mode }) }).catch(() => null);
   closeReview();
   if (!r || !r.ok) { cur.job.r.sub("Couldn't save the scan", true); return toast("Laptop isn't reachable"); }
-  const { pages } = await r.json();
+  const { pages, saved } = await r.json();
+  if (saved) findable(cur.job.r, 'up', saved);
   cur.job.r.sub(`Opened on laptop${pages > 1 ? ' · page ' + pages : ''}`);
   scanPdfButton(cur.job.r, pages);
   toast(pages > 1 ? `Page ${pages} saved` : 'Scan opened on laptop');

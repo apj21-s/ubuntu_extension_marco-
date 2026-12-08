@@ -107,10 +107,15 @@ class PopOut {
     _press(ev) {
         if (ev.get_button() !== Clutter.BUTTON_PRIMARY)
             return Clutter.EVENT_PROPAGATE;
-        if (ev.get_click_count() === 2) {
+        // Clutter.Event.get_click_count() is gone in GNOME 50: detect double-clicks by time
+        const now = ev.get_time();
+        const dbl = Clutter.Settings.get_default().double_click_time;
+        if (this._lastPress && now - this._lastPress <= dbl) {
+            this._lastPress = 0;
             this.focus();
             return Clutter.EVENT_STOP;
         }
+        this._lastPress = now;
         const [px, py] = ev.get_coords();
         this._drag = {dx: px - this.box.x, dy: py - this.box.y, sx: px, sy: py, moved: false};
         this._grab = global.stage.grab(this.box);

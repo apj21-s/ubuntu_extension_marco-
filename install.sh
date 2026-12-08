@@ -142,7 +142,8 @@ run systemctl --user daemon-reload
 for u in fix-audio-login.service headphone-magic.service organize-downloads.path \
   organize-downloads.timer power-auto.service session-keeper-restore.service \
   session-keeper-save.timer weekly-tidy.timer presence.service stay-awake-restore.service \
-  phone-link.socket phone-link-dns.timer phone-link-cert.timer; do
+  phone-link.socket phone-link-dns.timer phone-link-cert.timer \
+  job-awake.service trash-watch.timer voice-typed.service; do
   wanted service "systemd/user/$u" && run systemctl --user enable "$u"
 done
 # File indexing off (saves CPU and battery).
@@ -154,6 +155,7 @@ if wanted script bin/phone-link; then
   put "$REPO/share/phone-link/web" "$HOME/.local/share/phone-link/web"
   put "$REPO/share/phone-link/brand" "$HOME/.local/share/phone-link/brand"
   put "$REPO/share/phone-link/web/icon-192.png" "$HOME/.local/share/icons/phone-link.png"
+  put "$REPO/share/icons/hicolor/scalable/apps/dropline-symbolic.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/dropline-symbolic.svg"
   put "$REPO/config/dbus/io.arco.PhoneLink.service" "$HOME/.local/share/dbus-1/services/io.arco.PhoneLink.service"
   put "$REPO/share/phone-link/acme/duckdns-hook" "$HOME/.local/share/phone-link/acme/duckdns-hook"
   # this laptop's own certificate authority (made here, never stored in the repo); kept if it exists
@@ -228,6 +230,24 @@ if ask "   Install them now (downloads from the official sites)?"; then
   command -v uv >/dev/null || run sh -c 'curl -LsSf https://astral.sh/uv/install.sh | sh'
   command -v rustup >/dev/null || [ -x "$HOME/.cargo/bin/rustup" ] || run sh -c "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"
   command -v claude >/dev/null || run bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
+fi
+
+step "Voice typing (local speech-to-text for Super+Alt+V)"
+if wanted script bin/voice-type; then
+  V="$HOME/.local/share/voice-type"
+  put_rendered "$REPO/share/voice-type/voice_typed.py" "$V/voice_typed.py" 644
+  put_rendered "$REPO/share/voice-type/fetch.sh" "$V/fetch.sh" 755
+  if [ -x "$V/venv/bin/python" ] && [ -f "$V/models/base/model.bin" ]; then
+    echo "   speech engine and models already there"
+  elif ask "   Download the speech engine and models now (about 670 MB)?"; then
+    run mkdir -p "$V/wheels" "$V/models"
+    [ -x "$V/venv/bin/python" ] || run "$(command -v uv || echo "$HOME/.local/bin/uv")" venv --python 3.12 "$V/venv"
+    run env PATH="$HOME/.local/bin:$PATH" "$V/fetch.sh"
+  else
+    echo "   later: run ~/.local/share/voice-type/fetch.sh (needs uv and a venv at $V/venv)"
+  fi
+else
+  echo "   skipped voice typing (made by $(owner_of script bin/voice-type))"
 fi
 
 # If this is a git clone, turn on the leak guard for any commits made from it.

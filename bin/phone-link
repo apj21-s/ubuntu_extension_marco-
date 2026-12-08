@@ -98,6 +98,15 @@ def now():
 
 def log(event, **kv):
     os.makedirs(STATE, mode=0o700, exist_ok=True)
+    try:   # keep the log small: past 1 MB, keep only the newest half
+        if os.path.getsize(LOG) > 1024 * 1024:
+            with open(LOG, "rb") as f:
+                f.seek(-512 * 1024, os.SEEK_END)
+                tail = f.read().split(b"\n", 1)[-1]
+            with open(LOG, "wb") as f:
+                f.write(tail)
+    except OSError:
+        pass
     line = time.strftime("%Y-%m-%d %H:%M:%S ") + event + "".join(f" {k}={json.dumps(v)}" for k, v in kv.items())
     fd = os.open(LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a") as f:
@@ -187,6 +196,8 @@ class Hub:
         self.uploads = {}                              # id -> meta (see Uploads)
         self.pairs = {}                                # code -> {expires, state, name, key, dev, ip}
         self.streams = {}                              # device id -> [queue.Queue]
+        self.sent = {}                                 # outbox id -> {ranges: [[a, b)], t} bytes the phone already has
+        self.cancelled = set()                         # outbox ids the phone cancelled: a download still streaming stops
         self.fails = {}                                # ip -> [timestamps]
         self.last_activity = now()
         self.on_event = lambda kind, data: None        # set by the D-Bus side
@@ -199,17 +210,20 @@ class Hub:
     def _save_devices(self):
         save_json(DEVICES, self.devices)
 
-    def remember(self, dev, direction, kind, name, size=0, text=None):
-        """Transfer history, kept per phone so the app shows it after a refresh or reinstall."""
-        entry = {"t": now(), "dir": direction, "kind": kind, "name": name[:200], "size": size}
+    def remember(self, dev, direction, kind, name, size=0, text=None, path=None):
+        """Transfer history, kept per phone so the app shows it after a refresh or reinstall.
+        `path` (where the file is on this laptop) stays here; the phone only ever sees the entry's id."""
+        entry = {"id": secrets.token_hex(5), "t": now(), "dir": direction, "kind": kind, "name": name[:200], "size": size}
         if text is not None:
             entry["text"] = text[:2000]
+        if path:
+            entry["path"] = path
         with self.lock:
             lst = self.history.setdefault(dev, [])
             lst.append(entry)
             del lst[:-HISTORY_KEEP]
             save_json(HISTORY, self.history)
-        self.push(dev, "history", entry)
+        self.push(dev, "history", public_entry(entry))
 
     def add_phone_clip(self, dev, text):
         with self.lock:
@@ -383,7 +397,7 @@ class Hub:
         with self.lock:
             return {"laptop": laptop_name(), "devices": [
                 {"id": dev, "name": d["name"], "connected": bool(self.streams.get(dev)), "battery": d.get("battery"),
-                 "charging": d.get("charging"), "seen": d.get("seen"), "paired": d.get("paired")}
+                 "charging": d.get("charging"), "seen": d.get("seen"), "paired": d.get("paired"), "ip": d.get("ip")}
                 for dev, d in sorted(self.devices.items(), key=lambda kv: -kv[1].get("seen", 0))],
                 "outbox": len(self.outbox)}
 
@@ -514,8 +528,44 @@ class Hub:
                     return o
         return None
 
+    def sending(self, dev, oid, a, b, size):
+        """Bytes [a, b) of an outgoing item went out. Ranges are merged, so Chrome resuming or fetching
+        in parallel pieces never counts a byte twice. Tells the phone at most every 0.4 s (and at the end)."""
+        with self.lock:
+            if oid in self.cancelled:
+                return False   # the phone cancelled it: the caller stops streaming
+            p = self.sent.setdefault(oid, {"ranges": [], "t": 0.0})
+            merged = []
+            for x, y in sorted(p["ranges"] + [[a, b]]):
+                if merged and x <= merged[-1][1]:
+                    merged[-1][1] = max(merged[-1][1], y)
+                else:
+                    merged.append([x, y])
+            p["ranges"] = merged
+            have = min(size, sum(y - x for x, y in merged)) if size else 0
+            t = time.monotonic()
+            if t - p["t"] < 0.4 and have < size:
+                return
+            p["t"] = t
+        self.push(dev, "progress", {"id": oid, "sent": have, "size": size})
+
+    def cancel(self, dev, oid):
+        """The phone cancelled an item it was being sent: drop it from the queue (no history) and stop
+        any stream of it still running. True if it was still queued."""
+        with self.lock:
+            self.cancelled.add(oid)
+            self.sent.pop(oid, None)
+            before = len(self.outbox)
+            self.outbox = [o for o in self.outbox if not (o["id"] == oid and o["device"] == dev)]
+            gone = len(self.outbox) != before
+            if gone:
+                self._save_outbox()
+        self.push(dev, "out", self.out_for(dev))
+        return gone
+
     def delivered(self, dev, oid):
         with self.lock:
+            self.sent.pop(oid, None)
             before = len(self.outbox)
             self.outbox = [o for o in self.outbox if not (o["id"] == oid and o["device"] == dev)]
             if len(self.outbox) != before:
@@ -786,6 +836,11 @@ def make_scan_pdf(hub):
 
 
 # ---------------------------------------------------------------- laptop clipboard history
+def public_entry(h):
+    """A history entry as the phone sees it (no laptop paths)."""
+    return {k: v for k, v in h.items() if k != "path"}
+
+
 def clip_history(limit=60):
     """The laptop's clipboard history (kept by the Clipboard Indicator extension), newest first.
     Read fresh on each request, only when a paired phone asks for it."""
@@ -1007,6 +1062,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_scan(method, dev, api[1])
             if api[:1] == ["speed"]:  # speed test: nothing is saved anywhere
                 return self.api_speed(method, dev, api[1:], query)
+            if method in ("GET", "HEAD") and len(api) == 2 and api[0] == "view":
+                return self.api_view(dev, api[1])
+            if method == "POST" and api == ["reveal"]:   # tapped in Recent on the phone: show it on the laptop
+                name = clean_name(self.json_body().get("name"))
+                for folder in (INBOX, SCANS):
+                    path = os.path.join(folder, name)
+                    if os.path.isfile(path):
+                        hub.on_event("reveal", {"path": path, "id": dev})
+                        return self.reply(204)
+                return self.reply(404, {"error": "moved or deleted"})
             if method == "GET" and api == ["push", "key"]:
                 return self.reply(200, {"key": b64u(raw_public(vapid_key()))})
             if method == "POST" and api == ["push", "sub"]:
@@ -1061,7 +1126,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.clip_image(api[1])
             if method == "GET" and api == ["history"]:
                 with hub.lock:
-                    return self.reply(200, hub.history.get(dev, [])[-HISTORY_KEEP:])
+                    return self.reply(200, [public_entry(h) for h in hub.history.get(dev, [])[-HISTORY_KEEP:]])
             if method == "DELETE" and api == ["history"]:  # clears the list only; files stay where they are
                 with hub.lock:
                     hub.cleared[dev] = hub.history.pop(dev, [])   # kept in memory for Undo
@@ -1239,6 +1304,7 @@ class Handler(BaseHTTPRequestHandler):
         self.headers_common("text/event-stream", None, {"Connection": "close", "X-Accel-Buffering": "no"})
         self.end_headers()
         self.close_connection = True
+        hub.touch(dev, ip=self.ip)   # where the phone is right now (Phone Cast uses it)
         q = hub.attach(dev)
         try:
             local = self.connection.getsockname()[0].removeprefix("::ffff:")
@@ -1275,6 +1341,9 @@ class Handler(BaseHTTPRequestHandler):
     # ---- laptop -> phone
     def api_file(self, method, dev, oid, rest):
         hub = self.hub
+        if method == "POST" and rest == ["cancel"]:  # the phone gave up on it, even mid-download
+            log("cancelled", dir="down", id=oid, queued=hub.cancel(dev, oid))
+            return self.reply(204)
         item = hub.take(dev, oid)
         log("fetch", name=item["name"] if item else None, id=oid, method=method, range=self.headers.get("Range"),
             dest=self.headers.get("Sec-Fetch-Dest"), mode=self.headers.get("Sec-Fetch-Mode"))
@@ -1291,12 +1360,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, item["text"], "text/plain; charset=utf-8")
         if item["kind"] == "dir":
             return self.send_zip(item["path"], disp, dev, item)
-        path = item["path"]
+        total = item.get("size", 0)
+        if self.send_path(item["path"], name, disp, lambda a, b: hub.sending(dev, oid, a, b, total)):
+            self.finished(dev, item)  # the phone now has the last byte
+
+    def send_path(self, path, name, disp, on_sent=None):
+        """Serve one file with Range support. True once the last byte went out."""
         try:
             size = os.path.getsize(path)
             f = open(path, "rb")
         except OSError:
-            return self.reply(404, {"error": "file moved"})
+            self.reply(404, {"error": "file moved"})
+            return False
         with f:
             start, end = 0, size - 1
             rng = self.headers.get("Range", "")
@@ -1308,7 +1383,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif b:
                     start, end = max(0, size - int(b)), size - 1
                 if start > end or start >= size:
-                    return self.reply(416, b"", "text/plain", {"Content-Range": f"bytes */{size}"})
+                    self.reply(416, b"", "text/plain", {"Content-Range": f"bytes */{size}"})
+                    return False
                 code = 206
             length = max(0, end - start + 1) if size else 0
             ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
@@ -1319,7 +1395,7 @@ class Handler(BaseHTTPRequestHandler):
             self.headers_common(ctype, length, extra, "private, max-age=0")
             self.end_headers()
             if self.command == "HEAD":
-                return
+                return False
             f.seek(start)
             left = length
             while left > 0:
@@ -1328,23 +1404,41 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(buf)
                 left -= len(buf)
-            if left == 0 and end == size - 1:
-                self.finished(dev, item)  # the phone now has the last byte
+                if on_sent:
+                    pos = end + 1 - left
+                    if on_sent(pos - len(buf), pos) is False:   # cancelled: cut the download short
+                        self.close_connection = True
+                        return False
+            return left == 0 and end == size - 1
+
+    def api_view(self, dev, hid):
+        """Open something the laptop already sent: streamed again from the original, shown inline
+        (photos, video with seeking, PDFs), because a web app can't open the phone's own copy."""
+        with self.hub.lock:
+            h = next((x for x in self.hub.history.get(dev, []) if x.get("id") == hid), None)
+        if not h or not h.get("path") or not os.path.isfile(h["path"]):
+            return self.reply(404, {"error": "not on the laptop any more"})
+        name = h["name"]
+        self.send_path(h["path"], name, "inline; filename*=UTF-8''" + urllib.parse.quote(name))
 
     def finished(self, dev, item):
         log("delivered", name=item["name"], to=self.hub.devices.get(dev, {}).get("name"))
         self.hub.delivered(dev, item["id"])
-        self.hub.remember(dev, "down", item["kind"], item["name"], item.get("size", 0), item.get("text"))
+        self.hub.remember(dev, "down", item["kind"], item["name"], item.get("size", 0), item.get("text"), item.get("path"))
         self.hub.on_event("delivered", {"name": item["name"], "id": dev})
 
     def send_zip(self, folder, disp, dev, item):
         """A folder as a zip, streamed as it is made (length unknown: closing the connection ends it)."""
+        hub = self.hub
         self.send_response(200)
         self.headers_common("application/zip", None, {"Content-Disposition": disp, "Connection": "close"})
         self.end_headers()
         self.close_connection = True
         if self.command == "HEAD":
             return
+
+        class Cancelled(Exception):
+            pass
 
         class Out:  # write-only stream for ZipFile
             def __init__(s, w):
@@ -1353,6 +1447,8 @@ class Handler(BaseHTTPRequestHandler):
             def write(s, b):
                 s.w.write(b)
                 s.n += len(b)
+                if hub.sending(dev, item["id"], s.n - len(b), s.n, item.get("size", 0)) is False:
+                    raise Cancelled()
                 return len(b)
 
             def tell(s):
@@ -1362,12 +1458,15 @@ class Handler(BaseHTTPRequestHandler):
                 s.w.flush()
 
         base = os.path.dirname(folder.rstrip("/"))
-        with zipfile.ZipFile(Out(self.wfile), "w", zipfile.ZIP_STORED, allowZip64=True) as z:
-            for root, _dirs, files in os.walk(folder):
-                for fn in files:
-                    full = os.path.join(root, fn)
-                    if os.path.isfile(full) and not os.path.islink(full):
-                        z.write(full, os.path.relpath(full, base))
+        try:
+            with zipfile.ZipFile(Out(self.wfile), "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+                for root, _dirs, files in os.walk(folder):
+                    for fn in files:
+                        full = os.path.join(root, fn)
+                        if os.path.isfile(full) and not os.path.islink(full):
+                            z.write(full, os.path.relpath(full, base))
+        except Cancelled:   # the phone cancelled: the cut-off zip fails on its side
+            return
         self.finished(dev, item)
 
     # ---- phone -> laptop (resumable)
@@ -1405,6 +1504,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "DELETE" and len(rest) == 1:
             with hub.lock:
                 hub.drop_upload(uid)
+            log("cancelled", dir="up", name=meta["name"])
             return self.reply(204)
         if method == "PUT" and len(rest) == 2:
             idx = int(rest[1])
@@ -1427,6 +1527,8 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 os.close(fd)
             with hub.lock:
+                if hub.uploads.get(uid) is not meta:   # cancelled while this chunk came in: don't bring it back
+                    return self.reply(410, {"error": "cancelled"})
                 meta["chunks"].add(idx)
                 meta["touched"] = now()
                 hub.save_upload(meta)
@@ -1639,6 +1741,9 @@ class Desktop:
             self.outside(["xdg-open", data["url"]])
         if kind == "scan":
             self._open(data["path"], False)
+        if kind == "reveal":
+            self._open(data["path"], True)   # Files opens with it selected
+            return False
         if kind == "make-pdf":
             self._scan_action("pdf", "")
             return False

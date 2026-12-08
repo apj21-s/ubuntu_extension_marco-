@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Cast phone screen
+Comment=Your phone's screen in a window, with sound; control it with the mouse and keyboard
+Exec=@HOME@/.local/bin/phone-cast
+Icon=phone-symbolic
+Categories=Utility;

@@ -1,0 +1,8 @@
+{
+  "uuid": "voice-type@arco",
+  "name": "Voice Typing",
+  "description": "Hold Super+Alt+V and speak; release Super and the text is typed into the focused app. Speech recognition runs locally (voice-typed service).",
+  "shell-version": ["50", "51"],
+  "settings-schema": "org.gnome.shell.extensions.voice-type",
+  "version": 1
+}

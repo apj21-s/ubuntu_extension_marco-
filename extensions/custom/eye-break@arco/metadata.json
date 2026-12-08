@@ -1,0 +1,10 @@
+{
+  "uuid": "eye-break@arco",
+  "name": "Smart Eye Breaks",
+  "description": "Every 20 minutes of screen use, a 20 second 'Blink Blink' scene plays: two cartoon eyes remind you to blink, look 20 feet away and follow a light. Esc or SKIP ends it. Waits during full screen, video and calls, and briefly while a job is running.",
+  "shell-version": [
+    "50",
+    "51"
+  ],
+  "version": 2
+}
