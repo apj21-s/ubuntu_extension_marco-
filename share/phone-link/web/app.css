@@ -83,8 +83,15 @@ h2 { margin: 0; font-size: 13px; font-weight: 500; color: var(--text-3); }
 .name { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sub { font-size: 12.5px; color: var(--text-3); margin-top: 1px; }
 .sub.err { color: var(--accent-2); }
-.bar2 { height: 2px; border-radius: 1px; background: var(--surface-2); margin-top: 6px; overflow: hidden; }
-.bar2 i { display: block; height: 100%; width: 0; background: var(--accent-2); transition: width .3s ease; }
+.prog { display: flex; align-items: center; gap: 10px; margin-top: 7px; }
+.prog[hidden] { display: none; }
+.bar2 { flex: 1; height: 5px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.bar2 i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--accent-2); transition: width .35s linear; }
+.x { flex: none; width: 36px; height: 36px; margin: 0 -6px 0 -4px; padding: 0; border: 0; border-radius: 50%; background: none;
+  color: var(--text-3); display: grid; place-items: center; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.x:active { background: var(--surface-2); color: var(--text); }
+.x svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+.pct { flex: none; min-width: 3.2em; text-align: right; font-size: 12.5px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
 .snippet { font-size: 14px; color: var(--text); white-space: pre-wrap; word-break: break-word; max-height: 4.2em; overflow: hidden; }
 .empty { margin: 32px 0; font-size: 14px; color: var(--text-3); }
 .empty[hidden] { display: none; }
