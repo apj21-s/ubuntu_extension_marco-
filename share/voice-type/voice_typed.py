@@ -12,6 +12,7 @@ Config (optional) ~/.config/voice-type.conf, key = value lines:
   language = hinglish  hinglish (English + Romanized Hindi) | en | hi | auto
 """
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -27,6 +28,38 @@ UNLOAD_AFTER = 15 * 60  # free RAM when unused this long
 # Whisper copies the style of this prompt, so Hindi comes out in Roman letters.
 HINGLISH_PROMPT = ("Haan bhai, main kal college aaunga. Okay, let's meet at 5 pm. "
                    "Kya scene hai? Theek hai, I'll send the file.")
+
+
+def _norm(t):
+    return re.sub(r"[^a-z0-9 ]", "", t.lower()).strip()
+
+
+_PROMPT = _norm(HINGLISH_PROMPT)
+
+
+def clean(segs):
+    """Drop what Whisper invents instead of hearing it, then join the rest.
+    Greedy decoding without temperature fallback also loses Whisper's own repeat
+    check, so a quiet clip can come back as one sentence looped 30 times."""
+    keep = []
+    for s in segs:
+        text = s.text.strip()
+        if not text:
+            continue
+        if s.no_speech_prob > 0.5 and s.avg_logprob < -0.7:
+            continue  # background noise heard as "You", "Yes."
+        if s.compression_ratio > 2.4:
+            continue  # a loop: the same words over and over
+        n = _norm(text)
+        if s.no_speech_prob > 0.3 and len(n) >= 8 and n in _PROMPT:
+            continue  # the Hinglish prompt echoed back on near-silence
+        keep.append(text)
+    # a loop split across segments, or inside one: say each sentence once in a row
+    out = []
+    for sent in re.split(r"(?<=[.?!])\s+", " ".join(keep)):
+        if sent and (not out or _norm(sent) != _norm(out[-1])):
+            out.append(sent)
+    return " ".join(out).strip()
 
 
 def on_battery():
@@ -105,9 +138,7 @@ class Engine:
         audio = pcm.astype(np.float32) / 32768.0
         with self.lock:
             segs, _ = self.model.transcribe(audio, **kw)
-            # Drop what Whisper invents from background noise ("You", "Yes.").
-            text = " ".join(s.text.strip() for s in segs
-                            if not (s.no_speech_prob > 0.5 and s.avg_logprob < -0.7)).strip()
+            text = clean(segs)
             self.last_used = time.time()
         return text
 
