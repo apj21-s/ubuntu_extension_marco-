@@ -16,8 +16,8 @@ blocks) is always installed. Settings for extensions you skip stay harmlessly un
 
 | Owner | Features |
 |---|---|
-| arco | 46 features, 18 third-party extensions, 10 system steps |
-| sagar | 16 features, 1 third-party extensions, 6 system steps |
+| arco | 47 features, 18 third-party extensions, 10 system steps |
+| sagar | 15 features, 1 third-party extensions, 6 system steps |
 
 ## arco
 
@@ -29,6 +29,7 @@ blocks) is always installed. Settings for extensions you skip stay harmlessly un
 | **click-ripple** | A soft crimson ring ripples out from the pointer on every click (white for right click), with a small dot while the button is held. | `extensions/custom/click-ripple@arco` |
 | **docker-toggle** | Docker on demand: docker-toggle on / off / status | `bin/docker-toggle`<br>`system/sudoers/docker-toggle` |
 | **dot-badges** | Shows a small red dot instead of a number when an app in the dock has notifications (Android style). | `extensions/custom/dot-badges@arco` |
+| **drop-shelf** | Mac-style notch shelf at the top center: drop files or text on it, drag them into any window. Runs ~/.local/bin/drop-shelf. | `extensions/custom/drop-shelf@arco`<br>`bin/drop-shelf` |
 | **dropline** | Cards for Dropline (pair requests, phone connected, files received) and the laptop side of clipboard sync. The Dropline service is ~/.local/bin/phone-link. | `extensions/custom/dropline@arco` |
 | **dust-delete** | When you move a file to the Trash from Files, it crumbles into dust and drifts away, like deleting a message in Telegram. | `extensions/custom/dust-delete@arco` |
 | **file-finder** | File Finder - one box for files, apps and commands (Super+F) | `bin/file-finder`<br>`autostart/file-finder.desktop` |
@@ -111,7 +112,6 @@ System steps (in `system/install-system.sh`):
 | **auto-dnd** | Turns Do Not Disturb on while the microphone or camera is in use, while the screen is shared or recorded, or while an app is fullscreen - and back off afterwards (only if it turned it on). | `extensions/custom/auto-dnd@sagar` |
 | **battery-cap** | Let @USER@ switch Lenovo battery conservation mode (80% cap) without a password (Power Tiles) | `system/sudoers/battery-cap` |
 | **drag-switch** | While dragging a file or text from any app: hold over a dock icon to bring that app's window forward (even on another workspace), hold at the left/right screen edge to switch workspace, push to the dock edge to reveal a hidden dock. | `extensions/custom/drag-switch@sagar` |
-| **drop-shelf** | Mac-style notch shelf at the top center: drop files or text on it, drag them into any window. Runs ~/.local/bin/drop-shelf. | `extensions/custom/drop-shelf@sagar`<br>`bin/drop-shelf` |
 | **fake-airplane** | While ~/.config/fake-airplane/on exists, the top bar shows Airplane Mode and hides every network sign (Wi-Fi, wired, VPN), while the real connection keeps working. Toggle with the `fake-mode` command. | `extensions/custom/fake-airplane@sagar` |
 | **fake-mode** | fake-mode on/off/toggle/status  — fake Airplane Mode in the top bar | `bin/fake-mode` |
 | **find-files** | find-files - instant file finder (Super+F). No background indexing: it asks `fd` live | `bin/find-files` |

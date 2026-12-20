@@ -20,6 +20,8 @@ arco	third-party	extensions/third-party/dash-to-dock@micxgx.gmail.com	dash-to-do
 arco	script	bin/docker-toggle	docker-toggle
 arco	sudo-rule	system/sudoers/docker-toggle	docker-toggle
 arco	extension	extensions/custom/dot-badges@arco	dot-badges
+arco	extension	extensions/custom/drop-shelf@arco	drop-shelf
+arco	script	bin/drop-shelf	drop-shelf
 arco	extension	extensions/custom/dropline@arco	dropline
 arco	extension	extensions/custom/dust-delete@arco	dust-delete
 arco	third-party	extensions/third-party/dynamic-music-pill@andbal	dynamic-music-pill
@@ -111,8 +113,6 @@ arco	extension	extensions/custom/window-memory@arco	window-memory
 sagar	extension	extensions/custom/auto-dnd@sagar	auto-dnd
 sagar	sudo-rule	system/sudoers/battery-cap	battery-cap
 sagar	extension	extensions/custom/drag-switch@sagar	drag-switch
-sagar	extension	extensions/custom/drop-shelf@sagar	drop-shelf
-sagar	script	bin/drop-shelf	drop-shelf
 sagar	extension	extensions/custom/fake-airplane@sagar	fake-airplane
 sagar	script	bin/fake-mode	fake-mode
 sagar	script	bin/find-files	find-files

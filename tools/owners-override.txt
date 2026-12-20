@@ -5,3 +5,4 @@
 # Examples:
 #   bin/some-script    sagar
 #   step:Weekly system tidy (Sundays)    arco
+bin/drop-shelf    arco
