@@ -2,22 +2,31 @@
 """Drop Shelf - a Mac-style notch shelf at the top center of the screen.
 
 Drop files, images or text on it, then drag them out into any other window.
-  * hidden until the cursor (or a drag) reaches the top center of the screen
+  * hidden until the cursor rests on the top bar around the clock (or a drag gets there)
   * hover or drag something over it         -> it opens
   * drag a tile out                         -> drops that item anywhere
   * "Drag all"                              -> drags every item at once
-  * double-click a tile                     -> open the file / copy the text
+  * double-click a tile                     -> open the file / link, copy the text
+  * right-click a tile                      -> Open, Show in folder, Copy, Copy path, Phone, Remove
+  * links, colours and file paths dropped as text become link / swatch / file tiles
+  * mouse wheel scrolls the row; "Clear" can be undone for a few seconds
+  * click an empty part of the shelf (or Esc)  -> it gets out of the way at once and lets
+    clicks through to the window under it; bringing the cursor back to the top edge reopens it
+    right away (a cursor that never left the edge has to rest there a few seconds)
   * "Paste" (or Ctrl+V while hovering)      -> adds whatever is on the clipboard
   * x on a tile / "Clear"                   -> remove
 
-Positioned and kept on top by the drop-shelf@sagar GNOME extension.
+Positioned and kept on top by the drop-shelf@arco GNOME extension.
+First version by sagar; reworked (notch look, smarter open/dismiss, tile menu) by arco.
 Items are kept in ~/.local/state/drop-shelf/ (files are kept as references, not copies;
 dropped images/screenshots without a file are saved there).
 """
 import json
 import os
+import re
 import time
 import uuid
+from urllib.parse import urlparse
 
 import gi
 # Software drawing: this window is simple, and the GPU renderer costs ~65 MB more memory
@@ -26,79 +35,121 @@ os.environ.setdefault("GSK_RENDERER", "cairo")
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
+gi.require_version("Gsk", "4.0")
+gi.require_version("Graphene", "1.0")
+import cairo  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
-APP_ID = "io.sagar.DropShelf"
+APP_ID = "io.arco.DropShelf"
 STATE = os.path.join(GLib.get_user_state_dir(), "drop-shelf")
 DB = os.path.join(STATE, "items.json")
 FILES = os.path.join(STATE, "files")
 MAX_ITEMS = 40
 TILE_W = 78
-OPEN_MS = 240   # slide + fade in
-CLOSE_MS = 280  # slide + fade out
+# Open/close motion: a spring (like iOS's Dynamic Island). response = seconds per swing,
+# damping < 1 overshoots a little, 1 settles without bouncing.
+OPEN_SPRING = (0.46, 0.74)
+CLOSE_SPRING = (0.30, 1.0)
+PILL_W, PILL_H = 96, 4   # the shape the notch grows out of, right under the clock
+PAD_X, PAD_B = 28, 40    # room around the notch for the ears, overshoot and the shadow
+EAR = 12                 # radius of the inverted top corners
+RADIUS = 22              # bottom corner radius when open
+UNDO_S = 6      # "Clear" can be undone this long
+SNOOZE_S = 4    # after a dismiss, a cursor that just stays parked at the top edge reopens it after this long
+STREAK_GAP_S = 0.95  # the extension repeats "peek" every ~0.7-0.85 s while the cursor rests at the edge;
+                     # a longer gap means the cursor left and came back on purpose
+URL_RE = re.compile(r"^(?:https?://|www\.)\S+$", re.I)
+COLOR_RE = re.compile(r"^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$", re.I)
+
+
+def text_kind(text):
+    """'url', 'color' or 'text' for a text item."""
+    t = text.strip()
+    if "\n" in t:
+        return "text"
+    if URL_RE.match(t):
+        return "url"
+    if COLOR_RE.match(t):
+        return "color"
+    return "text"
+
+
+def url_of(text):
+    t = text.strip()
+    return t if "://" in t else "https://" + t
 
 CSS = b"""
 /* Wallpaper Mood colours (defaults = the original "I Found You" palette; the live
    values come from ~/.config/ubuntu_extension_marco/mood/gtk.css) */
-:root { --mood-accent: #b1444d; --mood-light: #d0606a; --mood-dark: #8e2a32; --mood-bg: #0e0c0c; }
-/* "I Found You" look: same near-black as the dock, the wallpaper crimson (var(--mood-accent))
-   used by the dock's running dots and the notification badges, cream text. */
-window.dropshelf { background: transparent; box-shadow: none; font-family: "Ubuntu Sans"; }
-window.dropshelf .notch {
-  background: alpha(var(--mood-bg), 0.94);
-  border-radius: 0 0 20px 20px;
-  border: 1px solid alpha(var(--mood-accent), 0.30);
-  border-top-width: 0;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
-  padding: 3px 14px 6px 14px;
-  /* room inside the window for the shadow to fade out (else it's cut off in square corners) */
-  margin: 0 20px 26px 20px;
-  transition: border-color 150ms ease, box-shadow 150ms ease;
-}
-window.dropshelf .notch.ghost {
-  background: transparent; border-color: transparent; box-shadow: none;
-  padding: 0; margin: 0; min-width: 260px; min-height: 8px;
-}
-window.dropshelf .notch.hot {
-  border-color: alpha(var(--mood-light), 0.95);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), inset 0 -10px 22px alpha(var(--mood-accent), 0.35);
-}
-.handle { color: #e6ddd3; font-weight: 600; font-size: 11px; }
-.handle-icon { color: var(--mood-light); }
-.badge {
-  background-image: linear-gradient(to bottom, var(--mood-light), var(--mood-dark));
-  color: #f5eee6; border-radius: 9px; border: 1px solid alpha(var(--mood-bg), 0.9);
-  box-shadow: 0 0 8px alpha(var(--mood-accent), 0.55);
-  padding: 0 6px; font-size: 10px; font-weight: 700; min-height: 15px;
-}
-.hint { color: rgba(230, 221, 211, 0.55); font-size: 11px; padding: 14px 24px; }
+:root { --mood-accent: #b1444d; --mood-light: #d0606a; --mood-dark: #8e2a32; --mood-bg: #0e0c0c;
+        --mood-vivid: #ff1937; }
+/* Look: the wallpaper at night. Warm charcoal notch, red light pooled at its base, the items
+   standing on a thin red horizon line. Tracked caps, mono numbers, no pills, no cards. */
+window.dropshelf { background: transparent; box-shadow: none; border: none; outline: none;
+  font-family: "Ubuntu Sans"; }
+window.dropshelf, window.dropshelf decoration { box-shadow: none; border: none; outline: none;
+  border-radius: 0; margin: 0; }
+/* the notch shape, shadow and glow are drawn by Morph (they animate); this is just the content */
+window.dropshelf .notch { padding: 6px 18px 10px 18px; min-width: 240px; }
+.handle { color: rgba(236, 226, 214, 0.62); font-weight: 600; font-size: 9px; letter-spacing: 3px; }
+.count { color: var(--mood-vivid); font-family: "JetBrains Mono"; font-size: 10px; font-weight: 500; }
 .tool {
-  padding: 1px 9px; min-height: 20px; border-radius: 8px; border: none; outline: none;
-  color: #e6ddd3; background: rgba(230, 221, 211, 0.07); font-size: 10px; box-shadow: none;
+  padding: 2px 4px; min-height: 0; min-width: 0; border-radius: 0; border: none; outline: none;
+  background: none; box-shadow: none;
+  color: rgba(236, 226, 214, 0.45); font-size: 9px; font-weight: 600; letter-spacing: 2px;
+  transition: color 150ms ease;
 }
-.tool:hover { background: alpha(var(--mood-accent), 0.45); }
-.tool:active { background: alpha(var(--mood-dark), 0.70); }
-.tool:disabled { color: rgba(230, 221, 211, 0.35); background: rgba(230, 221, 211, 0.04); }
-.tile { background: rgba(230, 221, 211, 0.05); border-radius: 12px; padding: 6px 4px 4px 4px; }
-.tile:hover { background: alpha(var(--mood-accent), 0.22); }
-.tile.missing { opacity: 0.4; }
-.tile-name { color: #e6ddd3; font-size: 10px; }
+.tool:hover { color: #f2e8dc; background: none; }
+.tool:active { color: var(--mood-vivid); background: none; }
+.tool:disabled { color: rgba(236, 226, 214, 0.18); background: none; }
+.tool.warn { color: var(--mood-light); }
+.rule { min-width: 1px; min-height: 9px; background: rgba(236, 226, 214, 0.14); }
+.ext { color: alpha(var(--mood-vivid), 0.85); font-family: "JetBrains Mono"; font-size: 7px; letter-spacing: 1px; }
+/* the horizon line the items stand on */
+.ledge {
+  min-height: 1px; margin: 2px 6px 0 6px;
+  background-image: linear-gradient(to right, transparent, alpha(var(--mood-vivid), 0.85) 30%,
+                                    alpha(var(--mood-vivid), 0.85) 70%, transparent);
+}
+.notch.hot .ledge {
+  min-height: 2px;
+  background-image: linear-gradient(to right, transparent, var(--mood-vivid) 15%,
+                                    #ffd2c8 50%, var(--mood-vivid) 85%, transparent);
+}
+.hint { padding: 16px 40px 8px 40px; }
+.hint-big { color: rgba(236, 226, 214, 0.80); font-size: 10px; font-weight: 600; letter-spacing: 4px; }
+.hint-small { color: rgba(236, 226, 214, 0.35); font-size: 9px; font-family: "JetBrains Mono"; }
+.tile { padding: 6px 2px 2px 2px; transition: margin 160ms ease; margin-top: 4px; }
+.tileov:hover .tile { margin-top: 0; }
+.tile.missing { opacity: 0.35; }
+.thumb { border-radius: 5px; box-shadow: 0 6px 10px -4px rgba(0, 0, 0, 0.9); }
+.thumb.pic { border: 1px solid rgba(255, 240, 230, 0.14); }
+.tile-name { color: rgba(236, 226, 214, 0.50); font-size: 9px; transition: color 150ms ease; }
+.tileov:hover .tile-name { color: #f2e8dc; }
 .textprev {
-  background: rgba(230, 221, 211, 0.09); border-radius: 8px; padding: 3px 4px;
-  color: #e6ddd3; font-size: 8px; font-family: monospace;
+  background-color: #1a1616; border-left: 2px solid var(--mood-vivid); border-radius: 2px 5px 5px 2px;
+  padding: 4px 5px; color: rgba(236, 226, 214, 0.80); font-size: 7px; font-family: "JetBrains Mono";
 }
+.linkprev { background-color: #1a1616; border-radius: 5px; }
+.linkdom { color: #f2e8dc; font-size: 9px; font-weight: 600; }
+.linkscheme { color: var(--mood-vivid); font-size: 7px; font-family: "JetBrains Mono"; letter-spacing: 1px; }
 .x {
-  min-width: 16px; min-height: 16px; padding: 0; margin: 0; border-radius: 8px; border: none;
-  background: alpha(var(--mood-bg), 0.80); color: #f5eee6; font-size: 9px; box-shadow: none; outline: none;
+  min-width: 14px; min-height: 14px; padding: 0; margin: 0; border-radius: 7px; border: none;
+  background: #050404; color: rgba(236, 226, 214, 0.8); font-size: 8px; box-shadow: none; outline: none;
+  opacity: 0; transition: opacity 150ms ease;
 }
-.x:hover { background: var(--mood-accent); }
+.tileov:hover .x { opacity: 1; }
+.x:hover { background: var(--mood-vivid); color: #fff; }
+.swatch { border-radius: 999px; box-shadow: 0 0 0 1px rgba(255, 240, 230, 0.12), 0 6px 10px -4px rgba(0, 0, 0, 0.9); }
+popover.menu > contents { background: #120f0f; color: #e6ddd3; padding: 4px;
+  border: 1px solid rgba(255, 240, 230, 0.08); border-radius: 8px; box-shadow: 0 8px 22px rgba(0,0,0,0.6); }
+popover.menu modelbutton { font-size: 11px; border-radius: 4px; padding: 4px 10px; }
+popover.menu modelbutton:hover { background: alpha(var(--mood-vivid), 0.18); color: #fff; }
 scrolledwindow, scrolledwindow > viewport { background: transparent; }
-/* the GTK theme (Yaru sage) would otherwise paint the scrollbar and tooltips green/grey */
 window.dropshelf scrollbar { background: transparent; border: none; }
-window.dropshelf scrollbar slider { background: alpha(var(--mood-accent), 0.55); min-height: 4px; border: none; }
-window.dropshelf scrollbar slider:hover { background: var(--mood-accent); }
-tooltip, tooltip.background { background: alpha(var(--mood-bg), 0.96); color: #e6ddd3;
-  border: 1px solid alpha(var(--mood-accent), 0.35); border-radius: 8px; }
+window.dropshelf scrollbar slider { background: alpha(var(--mood-vivid), 0.5); min-height: 2px; border: none; }
+tooltip, tooltip.background { background: #120f0f; color: #e6ddd3;
+  border: 1px solid rgba(255, 240, 230, 0.08); border-radius: 6px; }
 """
 
 MOOD_DIR = os.path.join(GLib.get_user_config_dir(), "ubuntu_extension_marco", "mood")
@@ -143,35 +194,46 @@ class Shelf(Gtk.ApplicationWindow):
         self.add_css_class("dropshelf")
 
         self.items = self._load()
-        self.hover = self.drag_in = self.drag_out = self.peek = False
+        self.hover = self.drag_in = self.drag_out = self.peek = self.menu_open = False
+        self._undo = None     # (items, timer id) after "Clear"
+        self._snooze_until = 0.0  # after a dismiss: ignore plain hover/peek until this time
         self._peek_id = 0
+        self._last_peek_t = 0.0   # when the extension last asked to peek (to spot a fresh return)
         self._collapse_id = 0
         self._is_open = None
-        self._fade_id = 0
-        self._fade_done = None
 
         self.notch = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.notch.add_css_class("notch")
-        self.notch.set_halign(Gtk.Align.CENTER)
-        self.notch.set_valign(Gtk.Align.START)
-        self.set_child(self.notch)
+        self.morph = Morph(self.notch)
+        self.set_child(self.morph)
 
         # header: icon + label + count, and tools when open
-        head = self.head = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
-        icon = Gtk.Image.new_from_icon_name("go-bottom-symbolic")
-        icon.add_css_class("handle-icon")
-        icon.set_pixel_size(12)
-        self.title = Gtk.Label(label="Drop")
+        head = self.head = Gtk.Box(spacing=10)
+        self.title = Gtk.Label(label="SHELF")
         self.title.add_css_class("handle")
         self.badge = Gtk.Label()
-        self.badge.add_css_class("badge")
-        self.drag_all = self._tool("Drag all", None)
-        self.paste_btn = self._tool("Paste", lambda *_: self.paste())
-        self.clear_btn = self._tool("Clear", lambda *_: self.clear())
-        self.phone_btn = self._tool("Phone", lambda *_: self.send_to_phone())
+        self.badge.add_css_class("count")
+        self.drag_all = self._tool("DRAG ALL", None)
+        self.paste_btn = self._tool("PASTE", lambda *_: self.paste())
+        self.clear_btn = self._tool("CLEAR", lambda *_: self.clear())
+        self.phone_btn = self._tool("PHONE", lambda *_: self.send_to_phone())
         self.phone_btn.set_tooltip_text("Send everything on the shelf to your phone (QR code)")
-        for w in (icon, self.title, self.badge, self.drag_all, self.paste_btn, self.phone_btn, self.clear_btn):
-            head.append(w)
+        self.paste_btn.set_tooltip_text("Add the clipboard  (Ctrl+V)")
+        head.append(self.title)
+        head.append(self.badge)
+        head.append(Gtk.Box(hexpand=True))
+        tools = Gtk.Box(spacing=7)
+        self.rules = []
+        for k, w in enumerate((self.drag_all, self.paste_btn, self.phone_btn, self.clear_btn)):
+            if k:
+                rule = Gtk.Box(valign=Gtk.Align.CENTER)
+                rule.add_css_class("rule")
+                self.rules.append(rule)
+                tools.append(rule)
+            tools.append(w)
+            # a rule shows only between two visible actions
+            w.connect("notify::visible", lambda *_: self._sync_rules())
+        head.append(tools)
         self.notch.append(head)
 
         src = Gtk.DragSource(actions=Gdk.DragAction.COPY)
@@ -188,15 +250,19 @@ class Shelf(Gtk.ApplicationWindow):
                                          propagate_natural_height=True,
                                          max_content_width=660)
         self.scroll.set_child(self.tiles)
-        self.hint = Gtk.Label(label="Drop files, images or text here  ·  Paste adds the clipboard")
+        self.hint = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         self.hint.add_css_class("hint")
+        for text, cls in (("DROP ANYTHING", "hint-big"), ("files  images  text  links", "hint-small")):
+            lbl = Gtk.Label(label=text)
+            lbl.add_css_class(cls)
+            self.hint.append(lbl)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         body.append(self.scroll)
         body.append(self.hint)
-        self.revealer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
-                                     transition_duration=OPEN_MS)
-        self.revealer.set_child(body)
-        self.notch.append(self.revealer)
+        ledge = Gtk.Box()
+        ledge.add_css_class("ledge")
+        body.append(ledge)
+        self.notch.append(body)
 
         # open on hover / drag-over
         motion = Gtk.EventControllerMotion()
@@ -211,11 +277,29 @@ class Shelf(Gtk.ApplicationWindow):
         # accept drops
         target = Gtk.DropTarget.new(GObject.TYPE_NONE, Gdk.DragAction.COPY)
         target.set_gtypes([Gdk.FileList, Gdk.Texture, GObject.TYPE_STRING])
+        target.connect("accept", self._on_accept)
         target.connect("drop", self._on_drop)
         self.notch.add_controller(target)
 
+        for name, fn in (("open", self._activate), ("reveal", self._reveal), ("copy", self._copy),
+                         ("copypath", self._copy_path), ("phone", lambda i: self.send_to_phone([i])),
+                         ("remove", lambda i: self.remove(i["id"]))):
+            act = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
+            act.connect("activate", lambda _a, v, fn=fn: (it := self._item(v.get_string())) and fn(it))
+            self.add_action(act)
+
+        # vertical mouse wheel scrolls the (horizontal) row of tiles
+        wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
+        wheel.connect("scroll", self._on_wheel)
+        self.scroll.add_controller(wheel)
+
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key)
+
+        # a click on an empty part of the shelf (not an item, button or scrollbar) dismisses it
+        away = Gtk.GestureClick()
+        away.connect("pressed", self._on_empty_click)
+        self.notch.add_controller(away)
         self.add_controller(keys)
 
         self.refresh()
@@ -229,14 +313,17 @@ class Shelf(Gtk.ApplicationWindow):
         except (OSError, ValueError):
             return []
 
+    def _item(self, item_id):
+        return next((i for i in self.items if i["id"] == item_id), None)
+
     def _save(self):
         os.makedirs(STATE, exist_ok=True)
         tmp = DB + ".tmp"
         with open(tmp, "w") as f:
             json.dump(self.items, f, indent=1)
         os.replace(tmp, DB)
-        # forget saved images that are no longer on the shelf
-        keep = {i.get("path") for i in self.items}
+        # forget saved images that are no longer on the shelf (not while "Clear" can be undone)
+        keep = {i.get("path") for i in self.items + (self._undo[0] if self._undo else [])}
         if os.path.isdir(FILES):
             for n in os.listdir(FILES):
                 p = os.path.join(FILES, n)
@@ -261,8 +348,20 @@ class Shelf(Gtk.ApplicationWindow):
 
     def add_text(self, text):
         text = text.strip("\n")
-        if text.strip():
-            self.add({"kind": "text", "text": text, "name": text.strip().splitlines()[0][:40]})
+        t = text.strip()
+        if not t:
+            return
+        # a single existing path (copied from a terminal, ...) becomes a file tile
+        if "\n" not in t and t[0] in "/~" and os.path.exists(os.path.expanduser(t)):
+            self.add_file(os.path.expanduser(t))
+            return
+        kind = text_kind(t)
+        if kind == "url":
+            name = urlparse(url_of(t)).hostname or t
+            name = name[4:] if name.startswith("www.") else name
+        else:
+            name = t.splitlines()[0][:40]
+        self.add({"kind": "text", "text": t if kind != "text" else text, "name": name})
 
     def add_texture(self, texture):
         os.makedirs(FILES, exist_ok=True)
@@ -275,11 +374,12 @@ class Shelf(Gtk.ApplicationWindow):
         self._save()
         self.refresh()
 
-    def send_to_phone(self):
+    def send_to_phone(self, items=None):
         """Open Phone Drop with the shelf's files (and its text snippets)."""
+        items = self.items if items is None else items
         argv = [os.path.join(os.path.expanduser("~"), ".local", "bin", "phone-drop")]
-        argv += [i["path"] for i in self.items if i["kind"] == "file" and os.path.exists(i["path"])]
-        texts = [i["text"] for i in self.items if i["kind"] == "text"]
+        argv += [i["path"] for i in items if i["kind"] == "file" and os.path.exists(i["path"])]
+        texts = [i["text"] for i in items if i["kind"] == "text"]
         if texts:
             tmp = os.path.join(GLib.get_user_runtime_dir(), f"drop-shelf-text-{uuid.uuid4().hex[:6]}")
             with open(tmp, "w") as f:
@@ -291,11 +391,35 @@ class Shelf(Gtk.ApplicationWindow):
             pass
 
     def clear(self):
+        """Clear the shelf; the button turns into "Undo" for a few seconds."""
+        if self._undo:  # the button currently says "Undo"
+            items, tid = self._undo
+            GLib.source_remove(tid)
+            self._undo = None
+            self.items = items + [i for i in self.items if i not in items]
+            self._save()
+            self.refresh()
+            return
+        if not self.items:
+            return
+        self._undo = (self.items, GLib.timeout_add_seconds(UNDO_S, self._undo_expired))
         self.items = []
         self._save()
         self.refresh()
 
+    def _undo_expired(self):
+        self._undo = None
+        self._save()  # now the saved images of the cleared items can go
+        self.refresh()
+        return GLib.SOURCE_REMOVE
+
     # ---------- drop in ----------
+    def _on_accept(self, _target, drop):
+        if drop.get_drag() is not None:  # a tile dragged back onto the shelf: nothing to add
+            return False
+        f = drop.get_formats()
+        return any(f.contain_gtype(t) for t in (Gdk.FileList, Gdk.Texture, GObject.TYPE_STRING))
+
     def _on_drop(self, _target, value, _x, _y):
         if isinstance(value, Gdk.FileList):
             for f in value.get_files():
@@ -348,7 +472,36 @@ class Shelf(Gtk.ApplicationWindow):
         except GLib.Error:
             pass
 
+    def _on_empty_click(self, _g, _n, x, y):
+        w = self.notch.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while w is not None and w is not self.notch:
+            if isinstance(w, (Gtk.Button, Gtk.Scrollbar)) or w.has_css_class("tileov"):
+                return
+            w = w.get_parent()
+        self.dismiss()
+
+    def dismiss(self):
+        """Get out of the way now: close without the usual delay, let clicks through at once,
+        and ignore the peeks of a cursor still parked at the edge (up to SNOOZE_S). Moving away
+        and back, or a drag, opens it again at once."""
+        self._snooze_until = time.monotonic() + SNOOZE_S
+        if self._peek_id:
+            GLib.source_remove(self._peek_id)
+            self._peek_id = 0
+        self.hover = self.peek = False
+        self.morph.passthrough = True
+        if self._collapse_id:
+            GLib.source_remove(self._collapse_id)
+            self._collapse_id = 0
+        self._apply_open(False)
+
+    def _snoozed(self):
+        return time.monotonic() < self._snooze_until
+
     def _on_key(self, _c, keyval, _code, state):
+        if keyval == Gdk.KEY_Escape:
+            self.dismiss()
+            return True
         if state & Gdk.ModifierType.CONTROL_MASK and keyval in (Gdk.KEY_v, Gdk.KEY_V):
             self.paste()
             return True
@@ -388,26 +541,60 @@ class Shelf(Gtk.ApplicationWindow):
         return b
 
     def _thumb(self, item):
+        if item["kind"] == "text" and text_kind(item["text"]) == "url":
+            u = urlparse(url_of(item["text"]))
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER,
+                           width_request=60, height_request=46)
+            card.add_css_class("linkprev")
+            card.add_css_class("thumb")
+            scheme = Gtk.Label(label=(u.scheme or "https").upper(), vexpand=True, valign=Gtk.Align.END)
+            scheme.add_css_class("linkscheme")
+            dom = Gtk.Label(label=item.get("name", ""), ellipsize=Pango.EllipsizeMode.END,
+                            max_width_chars=8, vexpand=True, valign=Gtk.Align.START)
+            dom.add_css_class("linkdom")
+            card.append(scheme)
+            card.append(dom)
+            return card
+        if item["kind"] == "text" and text_kind(item["text"]) == "color":
+            rgba = Gdk.RGBA()
+            rgba.parse(item["text"].strip())
+            area = Gtk.DrawingArea(content_width=40, content_height=40, halign=Gtk.Align.CENTER,
+                                   margin_top=3, margin_bottom=3)
+            area.add_css_class("swatch")
+            area.set_draw_func(lambda _a, cr, w, h: (Gdk.cairo_set_source_rgba(cr, rgba),
+                                                      cr.arc(w / 2, h / 2, min(w, h) / 2, 0, 6.2832),
+                                                      cr.fill()))
+            return area
         if item["kind"] == "text":
             lbl = Gtk.Label(label=item["text"][:120], wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
                             lines=4, ellipsize=Pango.EllipsizeMode.END, xalign=0, yalign=0,
                             max_width_chars=12, width_request=60, height_request=46)
             lbl.add_css_class("textprev")
+            lbl.add_css_class("thumb")
             return lbl
         path = item["path"]
         f = Gio.File.new_for_path(path)
         try:
-            info = f.query_info("standard::icon,standard::content-type", Gio.FileQueryInfoFlags.NONE, None)
+            info = f.query_info("standard::icon,standard::content-type,thumbnail::path",
+                                Gio.FileQueryInfoFlags.NONE, None)
             ctype = info.get_content_type() or ""
-            if ctype.startswith("image/"):
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 60, 46, True)
+            # images: the picture itself; videos, PDFs, ...: the file manager's thumbnail
+            src = path if ctype.startswith("image/") else info.get_attribute_byte_string("thumbnail::path")
+            if src:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(src, 60, 46, True)
                 img = Gtk.Picture.new_for_paintable(Gdk.Texture.new_for_pixbuf(pb))
+                img.set_content_fit(Gtk.ContentFit.COVER)
                 img.set_size_request(60, 46)
-                return img
+                frame = Gtk.Box(halign=Gtk.Align.CENTER)
+                frame.add_css_class("thumb")
+                frame.add_css_class("pic")
+                frame.set_overflow(Gtk.Overflow.HIDDEN)
+                frame.append(img)
+                return frame
             img = Gtk.Image.new_from_gicon(info.get_icon())
         except GLib.Error:
             img = Gtk.Image.new_from_icon_name("text-x-generic")
-        img.set_pixel_size(42)
+        img.set_pixel_size(44)
         img.set_size_request(60, 46)
         return img
 
@@ -421,13 +608,17 @@ class Shelf(Gtk.ApplicationWindow):
                          max_width_chars=10)
         name.add_css_class("tile-name")
         box.append(name)
+        ext = Gtk.Label(label=self._tag(item))
+        ext.add_css_class("ext")
+        box.append(ext)
         box.set_tooltip_text(item.get("path") or item["text"][:400])
 
-        x = Gtk.Button(label="✕", halign=Gtk.Align.END, valign=Gtk.Align.START)
+        x = Gtk.Button(label="×", halign=Gtk.Align.END, valign=Gtk.Align.START)
         x.add_css_class("x")
         x.set_focus_on_click(False)
         x.connect("clicked", lambda *_: self.remove(item["id"]))
         over = Gtk.Overlay()
+        over.add_css_class("tileov")
         over.set_child(box)
         over.add_overlay(x)
 
@@ -440,11 +631,103 @@ class Shelf(Gtk.ApplicationWindow):
         click = Gtk.GestureClick()
         click.connect("pressed", lambda g, n, *_: n == 2 and self._activate(item))
         box.add_controller(click)
+
+        menu_click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+        menu_click.connect("pressed", lambda *_: self._menu(over, item))
+        box.add_controller(menu_click)
         return over
+
+    def _sync_rules(self):
+        acts = (self.drag_all, self.paste_btn, self.phone_btn, self.clear_btn)
+        for k, rule in enumerate(self.rules, 1):
+            rule.set_visible(acts[k].get_visible() and any(a.get_visible() for a in acts[:k]))
+
+    def _tag(self, item):
+        """Small type tag under the name: PNG, PDF, DIR, TXT, LINK, HEX, ..."""
+        if item["kind"] == "text":
+            kind = text_kind(item["text"])
+            if kind == "url":
+                return "LINK"
+            if kind == "color":
+                return "HEX"
+            n = len(item["text"].splitlines())
+            return f"{n} LINES" if n > 1 else f"{len(item['text'])} CHARS"
+        if os.path.isdir(item["path"]):
+            return "DIR"
+        ext = os.path.splitext(item["path"])[1][1:]
+        return ext.upper()[:5] if ext else "FILE"
+
+    def _menu(self, widget, item):
+        menu = Gio.Menu()
+        is_file = item["kind"] == "file"
+        kind = None if is_file else text_kind(item["text"])
+        exists = is_file and os.path.exists(item["path"])
+        rows = []
+        if exists:
+            rows += [("Open", "open"), ("Show in folder", "reveal"), ("Copy", "copy"),
+                     ("Copy path", "copypath")]
+        elif kind == "url":
+            rows += [("Open link", "open"), ("Copy link", "copy")]
+        elif not is_file:
+            rows += [("Copy", "copy")]
+        if exists or not is_file:
+            rows.append(("Send to phone", "phone"))
+        rows.append(("Remove", "remove"))
+        for label, act in rows:
+            mi = Gio.MenuItem.new(label, None)
+            mi.set_action_and_target_value("win." + act, GLib.Variant("s", item["id"]))
+            menu.append_item(mi)
+        pop = Gtk.PopoverMenu.new_from_model(menu)
+        pop.set_parent(widget)
+        pop.set_has_arrow(False)
+
+        def closed(*_):
+            self._set("menu_open", False)
+            GLib.idle_add(lambda: pop.unparent() and False)
+        pop.connect("closed", closed)
+        self._set("menu_open", True)
+        pop.popup()
+
+    def _reveal(self, item):
+        uri = Gio.File.new_for_path(item["path"]).get_uri()
+        Gio.DBus.session.call("org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+                              "org.freedesktop.FileManager1", "ShowItems",
+                              GLib.Variant("(ass)", ([uri], "")), None, Gio.DBusCallFlags.NONE,
+                              2000, None, None)
+
+    def _copy(self, item):
+        cb = self.get_display().get_clipboard()
+        if item["kind"] != "file":
+            cb.set(item["text"].strip() if text_kind(item["text"]) != "text" else item["text"])
+            return
+        f = Gio.File.new_for_path(item["path"])
+        # GTK only offers text/uri-list; file managers paste from x-special/gnome-copied-files
+        gnome = GLib.Bytes.new(("copy\n" + f.get_uri()).encode())
+        cb.set_content(Gdk.ContentProvider.new_union([
+            Gdk.ContentProvider.new_for_value(_value(Gdk.FileList, Gdk.FileList.new_from_list([f]))),
+            Gdk.ContentProvider.new_for_bytes("x-special/gnome-copied-files", gnome),
+        ]))
+
+    def _copy_path(self, item):
+        self.get_display().get_clipboard().set(item["path"])
+
+    def _on_wheel(self, _c, dx, dy):
+        adj = self.scroll.get_hadjustment()
+        adj.set_value(adj.get_value() + (dy or dx) * 60)
+        return True
+
+    def _summary(self):
+        files = sum(1 for i in self.items if i["kind"] == "file")
+        kinds = [text_kind(i["text"]) for i in self.items if i["kind"] == "text"]
+        parts = [(files, "file"), (kinds.count("url"), "link"), (kinds.count("color"), "colour"),
+                 (kinds.count("text"), "text")]
+        return "  ·  ".join(f"{n} {w}{'s' if n > 1 and w != 'text' else ''}" for n, w in parts if n)
 
     def _activate(self, item):
         if item["kind"] == "file":
             Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(item["path"]).get_uri(), None)
+        elif text_kind(item["text"]) == "url":
+            Gio.AppInfo.launch_default_for_uri(url_of(item["text"]), None)
         else:
             self.get_display().get_clipboard().set(item["text"])
 
@@ -454,10 +737,13 @@ class Shelf(Gtk.ApplicationWindow):
         for item in self.items:
             self.tiles.append(self._tile(item))
         n = len(self.items)
-        self.badge.set_label(str(n))
+        self.badge.set_label(f"{n:02d}")
         self.badge.set_visible(n > 0)
         self.scroll.set_visible(n > 0)
         self.hint.set_visible(n == 0)
+        self.clear_btn.set_label("UNDO" if self._undo else "CLEAR")
+        (self.clear_btn.add_css_class if self._undo else self.clear_btn.remove_css_class)("warn")
+        self.badge.set_tooltip_text(self._summary() or None)
         self._update_open()
 
     def _set(self, attr, val):
@@ -465,7 +751,8 @@ class Shelf(Gtk.ApplicationWindow):
         self._update_open()
 
     def _update_open(self):
-        want = self.hover or self.drag_in or self.drag_out or self.peek
+        want = self.drag_in or self.drag_out or self.menu_open or (
+            (self.hover or self.peek) and not self._snoozed())
         if self._collapse_id:
             GLib.source_remove(self._collapse_id)
             self._collapse_id = 0
@@ -479,12 +766,22 @@ class Shelf(Gtk.ApplicationWindow):
         self._apply_open(False)
         return GLib.SOURCE_REMOVE
 
-    def peek_open(self):
-        """Opened by the extension (cursor/drag at the top center of the screen).
-        Stays open while it keeps being called or while the pointer is on the shelf."""
+    def peek_open(self, drag=False):
+        """Opened by the extension (cursor resting / a drag at the top center of the screen).
+        Stays open while it keeps being called or while the pointer is on the shelf.
+        A plain cursor peek does nothing when the shelf is empty: there is nothing to take,
+        and it would only cover the window title / tabs under the clock."""
+        now = time.monotonic()
+        fresh = now - self._last_peek_t > STREAK_GAP_S
+        self._last_peek_t = now
+        if drag or fresh:
+            # a drag, or the cursor came back to the edge after a dismiss: that's a new ask
+            self._snooze_until = 0.0
+        if not drag and (not self.items or self._snoozed()):
+            return
         if self._peek_id:
             GLib.source_remove(self._peek_id)
-        self._peek_id = GLib.timeout_add(1500, self._peek_done)
+        self._peek_id = GLib.timeout_add(1500 if drag else 1000, self._peek_done)
         self._set("peek", True)
 
     def _peek_done(self):
@@ -493,78 +790,209 @@ class Shelf(Gtk.ApplicationWindow):
         return GLib.SOURCE_REMOVE
 
     def _apply_open(self, is_open):
-        # closed = an invisible strip under the clock; it only shows when the cursor gets there
         n = len(self.items)
-        self.clear_btn.set_sensitive(n > 0)
-        self.drag_all.set_visible(is_open and n > 1)
-        self.phone_btn.set_visible(is_open and n > 0)
+        self.clear_btn.set_sensitive(n > 0 or bool(self._undo))
+        self.drag_all.set_visible(n > 1)
+        self.phone_btn.set_visible(n > 0)
         (self.notch.add_css_class if self.drag_in else self.notch.remove_css_class)("hot")
+        self.morph.hot = self.drag_in
+        self.morph.queue_draw()
         if is_open == self._is_open:
             return
         self._is_open = is_open
-        if is_open:
-            # show the full notch at once, then slide the body down while fading in
-            self._fade_stop()
-            if self.notch.has_css_class("ghost"):
-                self.notch.set_opacity(0)
-            self._show_head(True)
-            self.revealer.set_transition_duration(OPEN_MS)
-            self.revealer.set_reveal_child(True)
-            self._fade(1.0, OPEN_MS)
-        else:
-            # slide the body up and fade the whole notch out; go invisible only at the end
-            self.revealer.set_transition_duration(CLOSE_MS)
-            self.revealer.set_reveal_child(False)
-            self._fade(0.0, CLOSE_MS, lambda: self._show_head(False))
+        self.morph.animate_to(1.0 if is_open else 0.0)
 
-    def _show_head(self, is_open):
-        self.head.set_visible(is_open)
-        for w in (self.paste_btn, self.clear_btn):
-            w.set_visible(is_open)
-        self.drag_all.set_visible(is_open and len(self.items) > 1)
-        self.phone_btn.set_visible(is_open and len(self.items) > 0)
-        self.title.set_label("Drop Shelf" if is_open else "Drop")
-        (self.notch.remove_css_class if is_open else self.notch.add_css_class)("ghost")
-        if not is_open:
-            self.notch.set_opacity(1)  # ghost is transparent anyway; keeps hover area alive
 
-    # opacity animation on the frame clock (ease-out cubic), interruptible from any value
-    def _fade(self, target, ms, done=None):
-        self._fade_stop()
-        start = self.notch.get_opacity()
-        self._fade_done = done
-        if abs(start - target) < 0.01:
-            self.notch.set_opacity(target)
-            self._fade_finish()
+def _lerp(a, b, t):
+    return a + (b - a) * t
+
+
+def _clamp(x, lo=0.0, hi=1.0):
+    return lo if x < lo else hi if x > hi else x
+
+
+def _hex_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[k:k + 2], 16) / 255 for k in (0, 2, 4))
+
+
+def mood_vivid():
+    """The live wallpaper red (--mood-vivid) for the parts drawn with cairo."""
+    try:
+        with open(os.path.join(MOOD_DIR, "gtk.css")) as f:
+            m = re.search(r"--mood-vivid:\s*(#[0-9a-fA-F]{6})", f.read())
+        if m:
+            return _hex_rgb(m.group(1))
+    except OSError:
+        pass
+    return _hex_rgb("#ff1937")
+
+
+class Morph(Gtk.Widget):
+    """Draws the notch and morphs it between closed and open.
+
+    Closed it is nothing; opening, a small dark pill under the clock springs out sideways and
+    down into the full notch (slight overshoot), its top corners curving into the top bar,
+    while the content comes into focus (blur -> sharp, slides down a few px). Closing is the
+    reverse without the bounce. The window keeps one size the whole time, so nothing on the
+    compositor side resizes or moves mid-animation; only drawing changes.
+    """
+
+    def __init__(self, child):
+        super().__init__()
+        self.child = child
+        child.set_parent(self)
+        self.p = 0.0      # 0 closed .. 1 open (the spring may overshoot past 1)
+        self.v = 0.0
+        self.target = 0.0
+        self.hot = False
+        self.passthrough = False  # dismissed: take no clicks even while the close animates
+        self.red = mood_vivid()
+        self._tick = 0
+        self._last = None
+        self.set_overflow(Gtk.Overflow.VISIBLE)
+
+    # ----- layout: the content's size plus padding for ears, overshoot and shadow
+    def do_measure(self, orientation, for_size):
+        horiz = orientation == Gtk.Orientation.HORIZONTAL
+        pad = 2 * PAD_X if horiz else PAD_B
+        mn, nat, _b1, _b2 = self.child.measure(orientation, -1 if for_size < 0 else max(0, for_size - (
+            PAD_B if horiz else 2 * PAD_X)))
+        return mn + pad, nat + pad, -1, -1
+
+    def do_size_allocate(self, w, h, baseline):
+        t = Gsk.Transform().translate(Graphene.Point().init(PAD_X, 0))
+        self.child.allocate(w - 2 * PAD_X, h - PAD_B, -1, t)
+        GLib.idle_add(self.update_input)
+
+    def update_input(self):
+        """Only the notch takes clicks; closed, the window lets every click through."""
+        surf = self.get_native() and self.get_native().get_surface()
+        if surf:
+            if self.target > 0 or (self.p > 0.02 and not self.passthrough):
+                rect = cairo.RectangleInt(PAD_X - EAR, 0, self.child.get_width() + 2 * EAR,
+                                          self.child.get_height())
+                surf.set_input_region(cairo.Region(rect))
+            else:
+                surf.set_input_region(cairo.Region())
+        return GLib.SOURCE_REMOVE
+
+    # ----- motion
+    def animate_to(self, target):
+        self.target = target
+        if target > 0:
+            self.passthrough = False
+        self.update_input()
+        if not self._tick:
+            self._last = None
+            self._tick = self.add_tick_callback(self._step)
+
+    def _step(self, _w, clock):
+        now = clock.get_frame_time() / 1e6
+        dt = 1 / 60 if self._last is None else min(now - self._last, 1 / 20)
+        self._last = now
+        response, damping = OPEN_SPRING if self.target > 0.5 else CLOSE_SPRING
+        omega = 2 * 3.14159265 / response
+        k, c = omega * omega, 2 * damping * omega
+        steps = max(1, int(dt * 480))
+        h = dt / steps
+        for _ in range(steps):  # semi-implicit Euler, small steps: stable at any frame rate
+            self.v += (-k * (self.p - self.target) - c * self.v) * h
+            self.p += self.v * h
+        if abs(self.p - self.target) < 0.0015 and abs(self.v) < 0.01:
+            self.p, self.v = self.target, 0.0
+            self._tick = 0
+            self.update_input()
+            self.queue_draw()
+            return GLib.SOURCE_REMOVE
+        self.queue_draw()
+        return GLib.SOURCE_CONTINUE
+
+    # ----- drawing
+    def do_snapshot(self, snap):
+        p = self.p
+        if p <= 0.002:
             return
-        t0 = None
+        cw_full, ch_full = self.child.get_width(), self.child.get_height()
+        W = self.get_width()
+        # width leads, height follows: reads as "out of the bar, then down"
+        pw = _clamp(p * 1.15, 0, 1.2) if p < 1 else p
+        cw = _lerp(PILL_W, cw_full, pw)
+        ch = max(PILL_H, _lerp(PILL_H, ch_full, p))
+        x0 = (W - cw) / 2
+        rad = min(_lerp(PILL_H / 2, RADIUS, _clamp(p)), ch / 2, cw / 2)
+        ear = EAR * _clamp(p * 1.6)
+        vis = _clamp(p / 0.10)  # the pill fades in as it leaves the bar
+        r, g, b = self.red
 
-        def tick(widget, clock):
-            nonlocal t0
-            now = clock.get_frame_time() / 1000
-            if t0 is None:
-                t0 = now
-            k = min(1.0, (now - t0) / ms)
-            e = 1 - (1 - k) ** 3
-            widget.set_opacity(start + (target - start) * e)
-            if k >= 1.0:
-                self._fade_id = 0
-                self._fade_finish()
-                return GLib.SOURCE_REMOVE
-            return GLib.SOURCE_CONTINUE
+        rect = Graphene.Rect().init(x0, 0, cw, ch)
+        zero, rr_s = Graphene.Size().init(0, 0), Graphene.Size().init(rad, rad)
+        rr = Gsk.RoundedRect()
+        rr.init(rect, zero, zero, rr_s, rr_s)
 
-        self._fade_id = self.notch.add_tick_callback(tick)
+        # shadow (and a red glow while something is dragged over it)
+        sh = Gdk.RGBA()
+        sh.red = sh.green = sh.blue = 0
+        sh.alpha = 0.55 * vis
+        snap.append_outset_shadow(rr, sh, 0, 10 * _clamp(p), 0, 26 * _clamp(p))
+        if self.hot:
+            glow = Gdk.RGBA()
+            glow.red, glow.green, glow.blue, glow.alpha = r, g, b, 0.38 * vis
+            snap.append_outset_shadow(rr, glow, 0, 14, -10, 34)
 
-    def _fade_finish(self):
-        done, self._fade_done = self._fade_done, None
-        if done:
-            done()
+        # body + ears in one path, warm charcoal, red light pooled at the base, hairline edge
+        cr = snap.append_cairo(Graphene.Rect().init(0, 0, W, ch + 2))
+        cr.move_to(x0 - ear, 0)
+        cr.line_to(x0 + cw + ear, 0)
+        if ear > 0.5:
+            cr.arc_negative(x0 + cw + ear, ear, ear, -3.14159265 / 2, 3.14159265)
+        cr.line_to(x0 + cw, ch - rad)
+        cr.arc(x0 + cw - rad, ch - rad, rad, 0, 3.14159265 / 2)
+        cr.line_to(x0 + rad, ch)
+        cr.arc(x0 + rad, ch - rad, rad, 3.14159265 / 2, 3.14159265)
+        cr.line_to(x0, ear)
+        if ear > 0.5:
+            cr.arc_negative(x0 - ear, ear, ear, 0, -3.14159265 / 2)
+        cr.close_path()
+        lin = cairo.LinearGradient(0, 0, 0, ch)
+        lin.add_color_stop_rgba(0, 0.031, 0.027, 0.027, vis)
+        lin.add_color_stop_rgba(1, 0.075, 0.063, 0.063, vis)
+        cr.set_source(lin)
+        cr.fill_preserve()
+        cr.save()
+        cr.clip_preserve()
+        cr.translate(x0 + cw / 2, ch)
+        cr.scale(max(1, cw * 0.6), max(1, ch * 0.7))
+        rad_g = cairo.RadialGradient(0, 0, 0, 0, 0, 1)
+        rad_g.add_color_stop_rgba(0, r, g, b, 0.14 * vis * (1.6 if self.hot else 1))
+        rad_g.add_color_stop_rgba(1, r, g, b, 0)
+        cr.set_source(rad_g)
+        cr.paint()
+        cr.restore()
+        cr.set_line_width(1)
+        cr.set_source_rgba(1, 0.94, 0.9, 0.06 * vis)
+        cr.stroke()
 
-    def _fade_stop(self):
-        if self._fade_id:
-            self.notch.remove_tick_callback(self._fade_id)
-            self._fade_id = 0
-        self._fade_done = None
+        # content: comes into focus once the shape is mostly there
+        a = _clamp((p - 0.55) / 0.40)
+        if a <= 0.01:
+            return
+        snap.push_rounded_clip(rr)
+        snap.push_opacity(a)
+        if a < 0.99:
+            snap.push_blur((1 - a) * 7)
+        snap.save()
+        # settle: slides down into place and grows a touch, anchored at the top center
+        snap.translate(Graphene.Point().init(W / 2, (1 - a) * -6))
+        sc = 0.96 + 0.04 * a
+        snap.scale(sc, sc)
+        snap.translate(Graphene.Point().init(-W / 2, 0))
+        self.snapshot_child(self.child, snap)
+        snap.restore()
+        if a < 0.99:
+            snap.pop()
+        snap.pop()
+        snap.pop()
 
 
 class App(Gtk.Application):
@@ -572,17 +1000,25 @@ class App(Gtk.Application):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.win = None
 
+    def _mood_changed(self):
+        if self.win:
+            self.win.morph.red = mood_vivid()
+            self.win.morph.queue_draw()
+
     def do_activate(self):
         if not self.win:
             prov = Gtk.CssProvider()
             prov.load_from_data(CSS)
             Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov,
                                                       Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-            self._mood = watch_mood(Gdk.Display.get_default())
             self.win = Shelf(self)
+            self._mood = watch_mood(Gdk.Display.get_default(), self._mood_changed)
             peek = Gio.SimpleAction.new("peek", None)
             peek.connect("activate", lambda *_: self.win.peek_open())
             self.add_action(peek)
+            peek_drag = Gio.SimpleAction.new("peek-drag", None)
+            peek_drag.connect("activate", lambda *_: self.win.peek_open(drag=True))
+            self.add_action(peek_drag)
         self.win.present()
 
 

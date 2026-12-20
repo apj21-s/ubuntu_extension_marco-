@@ -3,14 +3,23 @@
 // Alt+Tab / the overview / the dock.
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+import Clutter from 'gi://Clutter';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-const APP_ID = 'io.sagar.DropShelf';
+const APP_ID = 'io.arco.DropShelf';
 const HIDE = {get: () => true, configurable: true};
 const HOT_HALF_WIDTH = 140; // top-center hot zone: +-140 px around the middle of the screen
-const HOT_DWELL_MS = 250;   // rest there this long (cursor or a drag) -> the shelf peeks out
+const HOT_DWELL_MS = 450;   // rest the cursor there this long, nearly still -> the shelf peeks out
+const HOT_STILL_PX = 12;    // moving more than this during the rest starts it over (passing through)
+const BAND_DWELL_MS = 650;  // resting on the top bar near the clock (not pushed to the edge) needs a bit longer
 const POLL_MS = 120;
+// While something is being dragged the shelf is a drop target, so it reacts faster and to
+// a wider, taller zone (the whole top bar area around the clock).
+const DRAG_HALF_WIDTH = 320;
+const DRAG_DWELL_MS = 60;
+const BUTTONS = Clutter.ModifierType.BUTTON1_MASK | Clutter.ModifierType.BUTTON2_MASK |
+    Clutter.ModifierType.BUTTON3_MASK;
 
 export default class DropShelfExtension extends Extension {
     enable() {
@@ -26,33 +35,78 @@ export default class DropShelfExtension extends Extension {
         this._spawn();
         this._hotSince = 0;
         this._lastPeek = 0;
+        this._dragging = false;
+        this._dndIds = [
+            Main.xdndHandler.connect('drag-begin', () => {
+                this._dragging = true;
+            }),
+            Main.xdndHandler.connect('drag-end', () => {
+                this._dragging = false;
+            }),
+        ];
         this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POLL_MS, () => this._poll());
     }
 
-    // The shelf is invisible when closed. Resting the cursor (or something being dragged)
-    // at the very top edge, center of the screen, asks it to peek out.
+    // The shelf is invisible when closed. Resting the cursor on the top bar around the clock
+    // (or pushing it against the top edge there), or dragging something there, asks it to peek out.
     _poll() {
         if (!this._shelves?.size)
             return GLib.SOURCE_CONTINUE;
         const m = Main.layoutManager.primaryMonitor;
-        const [x, y] = global.get_pointer();
-        const hot = m && y <= m.y + 1 && Math.abs(x - (m.x + m.width / 2)) <= HOT_HALF_WIDTH;
+        const [x, y, mods] = global.get_pointer();
         const now = GLib.get_monotonic_time() / 1000;
+        let hot = false, dwell = HOT_DWELL_MS;
+        if (!m) {
+            hot = false;
+        } else if (this._dragging) {
+            // a file/text drag: open as soon as it reaches the top bar near the middle
+            const band = Math.max(Main.panel.visible ? Main.panel.height : 0, 24);
+            hot = y <= m.y + band && Math.abs(x - (m.x + m.width / 2)) <= DRAG_HALF_WIDTH;
+            dwell = DRAG_DWELL_MS;
+        } else if (mods & BUTTONS) {
+            // a button is held but nothing is being dragged: moving a window to the top
+            // to maximize it, selecting text, ... -> stay out of the way
+            hot = false;
+        } else if (Main.panel.menuManager?.activeMenu) {
+            // the clock / quick settings / any top bar menu is open: that's what the cursor is for
+            hot = false;
+        } else if (this._fullscreenFocused(m)) {
+            // video / game / presentation in fullscreen -> no accidental peeks
+            hot = false;
+        } else {
+            // pushed against the very top edge, or resting on the top bar around the clock
+            const band = Math.max(Main.panel.visible ? Main.panel.height : 0, 24);
+            hot = y <= m.y + band && Math.abs(x - (m.x + m.width / 2)) <= HOT_HALF_WIDTH;
+            if (hot && y > m.y + 1)
+                dwell = BAND_DWELL_MS;
+        }
+        if (hot && this._hotSince && !this._dragging &&
+            Math.abs(x - this._hotX) > HOT_STILL_PX)
+            hot = false; // still moving along the edge: not resting there
         if (!hot) {
             this._hotSince = 0;
         } else if (!this._hotSince) {
             this._hotSince = now;
-        } else if (now - this._hotSince >= HOT_DWELL_MS && now - this._lastPeek >= 700) {
+            this._hotX = x;
+        } else if (now - this._hotSince >= dwell && now - this._lastPeek >= 700) {
             this._lastPeek = now;
-            Gio.DBus.session.call(APP_ID, '/io/sagar/DropShelf', 'org.gtk.Actions', 'Activate',
-                new GLib.Variant('(sava{sv})', ['peek', [], {}]), null,
+            // 'peek-drag' always opens; plain 'peek' only opens a shelf that has items
+            Gio.DBus.session.call(APP_ID, '/io/arco/DropShelf', 'org.gtk.Actions', 'Activate',
+                new GLib.Variant('(sava{sv})', [this._dragging ? 'peek-drag' : 'peek', [], {}]), null,
                 Gio.DBusCallFlags.NO_AUTO_START, 1000, null, null);
         }
         return GLib.SOURCE_CONTINUE;
     }
 
+    _fullscreenFocused(m) {
+        const w = global.display.focus_window;
+        return !!w && w.is_fullscreen() && w.get_monitor() === m.index && !this._isShelf(w);
+    }
+
     disable() {
         this._stopped = true;
+        this._dndIds?.forEach(id => Main.xdndHandler.disconnect(id));
+        this._dndIds = null;
         if (this._pollId)
             GLib.source_remove(this._pollId);
         this._pollId = 0;
